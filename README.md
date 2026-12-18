@@ -8,11 +8,14 @@ itself at the latest signed release.
 | Client | Talks to | For |
 | --- | --- | --- |
 | [`agentrq-ws`](crates/agentrq-ws) | a workspace's MCP server, `agentrq-workspace` in `.mcp.json` | one workspace: its tasks, memory, skills, Pano docs, events and shared websites |
-| `agentrq-core` | the account's MCP server, `agentrq` in a supervisor's `.mcp.json` | the whole account: every workspace, task, event, workflow and machine |
+| [`agentrq-core`](crates/agentrq-core) | the account's MCP server, `agentrq` in a supervisor's `.mcp.json` | the whole account: every workspace, task, event, workflow and machine |
 
 ```bash
 cd ~/code/my-workspace
 agentrq-ws workspace
+
+cd ~/.agentrq/<supervisor-workspace>
+agentrq-core task list-all --awaiting-reply
 ```
 
 ## Install
@@ -24,6 +27,7 @@ Download the one for your machine, make it executable and put it on your
 
 ```bash
 cargo install --locked --git https://github.com/agentrq/agentrq-cli agentrq-ws
+cargo install --locked --git https://github.com/agentrq/agentrq-cli agentrq-core
 ```
 
 A build from source has no release key, so it never updates itself.
