@@ -1,0 +1,4 @@
+/target
+/npm/*/src/
+node_modules/
+coverage/
