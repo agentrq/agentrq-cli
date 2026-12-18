@@ -1,0 +1,25 @@
+[package]
+name = "agentrq-release"
+description = "Signs a release of the AgentRQ clients: the manifest each one updates itself from"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "agentrq-release"
+path = "src/main.rs"
+
+[dependencies]
+agentrq-cli.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

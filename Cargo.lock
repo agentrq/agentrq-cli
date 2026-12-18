@@ -35,6 +35,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentrq-release"
+version = "0.0.0"
+dependencies = [
+ "agentrq-cli",
+ "ed25519-dalek",
+ "hex",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "agentrq-ws"
 version = "0.0.0"
 dependencies = [

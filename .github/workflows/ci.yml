@@ -100,3 +100,30 @@ jobs:
       - name: Summary
         if: always()
         run: cargo llvm-cov report --summary-only | tail -1 >> "$GITHUB_STEP_SUMMARY"
+
+  launcher:
+    name: npm launcher (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor declared in engines, and current: a launcher runs on
+        # whatever node somebody already has.
+        node: ['20.6', '26']
+    defaults:
+      run:
+        working-directory: npm/launcher
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # Every line, branch and function, on the node that measures them the
+      # same way each time; the floor only runs the tests.
+      - name: Test
+        run: |
+          if [ "${{ matrix.node }}" = 26 ]; then npm run test:ci; else npm test; fi
