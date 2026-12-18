@@ -1,0 +1,4 @@
+# Test fixtures are compared byte for byte: a manifest that Go signed and
+# printed must stay what Go wrote, so Git never turns its line endings into
+# CRLF, which it does on Windows.
+crates/*/tests/fixtures/** -text
