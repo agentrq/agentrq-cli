@@ -28,15 +28,17 @@ and --payload sends fields no option names.",
     examples: &[
         "agentrq-core workspace list",
         "agentrq-core task list-all --awaiting-reply",
+        "agentrq-core task status 0ZzhYQG2qtl 0kTsk7hQx2M completed",
         "agentrq-core task create 0ZzhYQG2qtl \"Write the release notes\" --body @notes.md",
         "agentrq-core task follow-up 0ZzhYQG2qtl 0kTsk7hQx2M \"Tag the release too\"",
-        "agentrq-core task get-attachment 0ZzhYQG2qtl 0kTsk7hQx2M att-42 --out ~/Downloads",
-        "agentrq-core machines launch-agent 0ZzhYQG2qtl 0kMch4rT8uV claude-code --model opus",
+        "agentrq-core attachment get att-42 --workspace 0ZzhYQG2qtl --task 0kTsk7hQx2M --out ~/Downloads",
+        "agentrq-core machine launch-agent 0ZzhYQG2qtl 0kMch4rT8uV claude-code --model opus",
         "agentrq-core tools help events.createTrigger",
     ],
     server: "agentrq",
     other_server: "agentrq-workspace",
     env: "AGENTRQ_CORE",
+    protocol: agentrq_cli::mcp::Protocol::Stateless,
     manifest_url: "https://github.com/agentrq/agentrq-cli/releases/latest/download/agentrq-core.json",
     commands: commands::all,
 };
@@ -61,7 +63,7 @@ mod tests {
             group_help(&APP, &group),
             "Usage: agentrq-core memory <command>\n\nCommands:\n  \
              memory list  List a workspace's memories: name, size and when each last changed\n  \
-             memory get   Read one of a workspace's memories in full\n  \
+             memory load  Read one of a workspace's memories in full\n  \
              memory help  The server's help for its memory tool: its actions, or one action's payload\n\n\
              Run `agentrq-core help memory <command>` for one of them."
         );

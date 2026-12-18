@@ -50,6 +50,9 @@ pub struct App {
     pub other_server: &'static str,
     /// Its environment variables' prefix: `AGENTRQ_WS` reads `AGENTRQ_WS_URL`.
     pub env: &'static str,
+    /// How it talks to its server: the workspace server keeps a session, the
+    /// account server none.
+    pub protocol: mcp::Protocol,
     /// Where its latest signed release manifest is published.
     pub manifest_url: &'static str,
     /// Every command, in the order the help lists them.

@@ -22,6 +22,9 @@ struct Account {
     url: String,
     calls: Arc<Mutex<Vec<Value>>>,
     headers: Arc<Mutex<Vec<String>>>,
+    /// Each request: its HTTP method, then its MCP method and revision as the
+    /// headers name them.
+    requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl Account {
@@ -30,7 +33,12 @@ impl Account {
         let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
         let calls = Arc::new(Mutex::new(Vec::new()));
         let headers = Arc::new(Mutex::new(Vec::new()));
-        let (seen, auth) = (Arc::clone(&calls), Arc::clone(&headers));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let (seen, auth, log) = (
+            Arc::clone(&calls),
+            Arc::clone(&headers),
+            Arc::clone(&requests),
+        );
         thread::spawn(move || {
             for mut request in server.incoming_requests() {
                 let mut body = String::new();
@@ -42,6 +50,20 @@ impl Account {
                         .filter(|h| h.field.equiv("authorization"))
                         .map(|h| h.value.to_string()),
                 );
+                let header = |name: &str| {
+                    request
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.to_string().eq_ignore_ascii_case(name))
+                        .map(|h| h.value.to_string())
+                        .unwrap_or_default()
+                };
+                log.lock().unwrap().push(format!(
+                    "{} {} {}",
+                    request.method(),
+                    header("mcp-method"),
+                    header("mcp-protocol-version")
+                ));
                 let message: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                 let id = message.get("id").cloned().unwrap_or(Value::Null);
                 let answer = |result: Value| {
@@ -88,6 +110,7 @@ impl Account {
             url,
             calls,
             headers,
+            requests,
         }
     }
 
@@ -153,7 +176,7 @@ fn runs_commands_against_the_account_server_without_a_session() {
         dir.path(),
         url,
         &[
-            "machines",
+            "machine",
             "launch-agent",
             "0ws",
             "0m",
@@ -164,6 +187,12 @@ fn runs_commands_against_the_account_server_without_a_session() {
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
 
+    // Stateless: a command is one POST, with no handshake and nothing to
+    // close.
+    assert_eq!(
+        *account.requests.lock().unwrap(),
+        ["POST tools/call 2026-07-28", "POST tools/call 2026-07-28"]
+    );
     assert_eq!(
         account.calls(),
         [

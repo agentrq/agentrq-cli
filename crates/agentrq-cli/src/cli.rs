@@ -157,6 +157,7 @@ fn dispatch(
         system.sleep,
         app.name,
         VERSION,
+        app.protocol,
     );
     let outcome = {
         let mut ctx = Ctx {

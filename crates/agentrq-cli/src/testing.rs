@@ -223,6 +223,7 @@ pub fn run_with(
         &drop,
         app.name,
         "0.0.0",
+        app.protocol,
     );
     let mut input = stdin.as_bytes();
     let mut ctx = Ctx {
@@ -265,6 +266,7 @@ pub const fn app(commands: fn() -> Vec<&'static Command>) -> App {
         server: "test-server",
         other_server: "other-server",
         env: "TEST_CLI",
+        protocol: crate::mcp::Protocol::Session,
         manifest_url: "https://m.test/latest.json",
         commands,
     }

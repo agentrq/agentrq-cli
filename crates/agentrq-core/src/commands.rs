@@ -2,8 +2,10 @@
 // This notice may not be modified or removed.
 
 //! The command table: a command for every action of every tool of the
-//! account's server, named `<tool> <action>` with the action in kebab-case,
-//! so what the server's help says is what to type.
+//! account's server, named as agentrq-ws names its own: a singular noun and
+//! the action in kebab-case (`event create-trigger`), `task status` and
+//! `task body` for the updates of a task's fields, `reply` on its own,
+//! `attachment get`, and `load` for reading a memory or a skill.
 //!
 //! Each command reads its positional arguments and options into the action's
 //! payload, under the server's own field names, and sends it as an agent
@@ -62,6 +64,7 @@ macro_rules! action {
         $summary:literal,
         $usage:literal,
         args: [$(($arg:literal, $arg_kind:ident)),* $(,)?],
+        $(optional: [$(($opt_arg:literal, $opt_kind:ident)),* $(,)?],)?
         options: [$(($flag:literal, $key:literal, $kind:ident, $help:expr)),* $(,)?] $(,)?
     ) => {
         Command {
@@ -75,6 +78,7 @@ macro_rules! action {
                     $tool,
                     $action,
                     &[$(($arg, Kind::$arg_kind)),*],
+                    &[$($(($opt_arg, Kind::$opt_kind)),*)?],
                     &[$(($flag, $key, Kind::$kind)),*],
                 )
             },
@@ -82,17 +86,17 @@ macro_rules! action {
     };
 }
 
-/// `<tool> help [action]`: the server's own help for a tool.
+/// `<noun> help [action]`: the server's own help for a tool.
 macro_rules! tool_help {
-    ($tool:literal) => {
+    ($noun:literal, $tool:literal) => {
         Command {
-            path: &[$tool, "help"],
+            path: &[$noun, "help"],
             summary: concat!(
                 "The server's help for its ",
                 $tool,
                 " tool: its actions, or one action's payload"
             ),
-            usage: concat!($tool, " help [action]"),
+            usage: concat!($noun, " help [action]"),
             options: &[],
             run: |ctx| ctx.action_help($tool),
         }
@@ -166,7 +170,7 @@ const WORKSPACE: &[Command] = &[
         args: [("workspaceId", Text)],
         options: [("delete-folder", "deleteFolder", Flag, "Also delete the fork's folder on its machine")],
     ),
-    tool_help!("workspace"),
+    tool_help!("workspace", "workspace"),
 ];
 
 const TASK: &[Command] = &[
@@ -251,9 +255,9 @@ const TASK: &[Command] = &[
         ],
     ),
     action!(
-        "task"."reply" => ["task", "reply"],
+        "task"."reply" => ["reply"],
         "Post a message on a task",
-        "task reply <workspaceId> <taskId> <text> [--verbose]",
+        "reply <workspaceId> <taskId> <text> [--verbose]",
         args: [("workspaceId", Text), ("taskId", Text), ("text", Prose)],
         options: [("verbose", "verbose", Flag, VERBOSE)],
     ),
@@ -275,44 +279,44 @@ const TASK: &[Command] = &[
         ],
     ),
     action!(
-        "task"."updateStatus" => ["task", "update-status"],
+        "task"."updateStatus" => ["task", "status"],
         "Set a task's status",
-        "task update-status <workspaceId> <taskId> <status> [--verbose]",
+        "task status <workspaceId> <taskId> <status> [--verbose]",
         args: [("workspaceId", Text), ("taskId", Text), ("status", Text)],
         options: [("verbose", "verbose", Flag, VERBOSE)],
     ),
     action!(
-        "task"."updateSortingOrder" => ["task", "update-sorting-order"],
+        "task"."updateSortingOrder" => ["task", "sort-order"],
         "Move a task in its list: lower sorts first",
-        "task update-sorting-order <workspaceId> <taskId> <sortOrder> [--verbose]",
+        "task sort-order <workspaceId> <taskId> <sortOrder> [--verbose]",
         args: [("workspaceId", Text), ("taskId", Text), ("sortOrder", Number)],
         options: [("verbose", "verbose", Flag, VERBOSE)],
     ),
     action!(
-        "task"."updateAssignee" => ["task", "update-assignee"],
+        "task"."updateAssignee" => ["task", "assignee"],
         "Hand a task to its agent or to the human",
-        "task update-assignee <workspaceId> <taskId> <agent|human> [--verbose]",
+        "task assignee <workspaceId> <taskId> <agent|human> [--verbose]",
         args: [("workspaceId", Text), ("taskId", Text), ("assignee", Text)],
         options: [("verbose", "verbose", Flag, VERBOSE)],
     ),
     action!(
-        "task"."updateAllowAll" => ["task", "update-allow-all"],
+        "task"."updateAllowAll" => ["task", "allow-all"],
         "Let a task's agent run every command without asking, or not",
-        "task update-allow-all <workspaceId> <taskId> <true|false> [--verbose]",
+        "task allow-all <workspaceId> <taskId> <true|false> [--verbose]",
         args: [("workspaceId", Text), ("taskId", Text), ("allowAll", Bool)],
         options: [("verbose", "verbose", Flag, VERBOSE)],
     ),
     action!(
-        "task"."updateBody" => ["task", "update-body"],
+        "task"."updateBody" => ["task", "body"],
         "Replace a not-started task's body",
-        "task update-body <workspaceId> <taskId> <body> [--verbose]",
+        "task body <workspaceId> <taskId> <body> [--verbose]",
         args: [("workspaceId", Text), ("taskId", Text), ("body", Prose)],
         options: [("verbose", "verbose", Flag, VERBOSE)],
     ),
     action!(
-        "task"."updateSchedule" => ["task", "update-schedule"],
+        "task"."updateSchedule" => ["task", "schedule"],
         "Change a scheduled task's title, body or schedule",
-        "task update-schedule <workspaceId> <taskId> [--title TEXT] [--body TEXT] [--cron-schedule CRON] [--verbose]",
+        "task schedule <workspaceId> <taskId> [--title TEXT] [--body TEXT] [--cron-schedule CRON] [--verbose]",
         args: [("workspaceId", Text), ("taskId", Text)],
         options: [
             ("title", "title", Text, "A new title"),
@@ -329,17 +333,21 @@ const TASK: &[Command] = &[
         options: [],
     ),
     Command {
-        path: &["task", "get-attachment"],
+        path: &["attachment", "get"],
         summary: "Download a task's attachment to a file (no base64, ever)",
-        usage: "task get-attachment <workspaceId> <taskId> <attachmentId> [--out DIR|FILE]",
-        options: &[Opt::value(
-            "out",
-            "Destination directory or file (default: OS temp dir)",
-        )
-        .short('o')],
+        usage: "attachment get <attachmentId> --workspace <workspaceId> --task <taskId> [--out DIR|FILE]",
+        options: &[
+            Opt::value("workspace", "The task's workspace"),
+            Opt::value("task", "The task the attachment is on"),
+            Opt::value(
+                "out",
+                "Destination directory or file (default: OS temp dir)",
+            )
+            .short('o'),
+        ],
         run: get_attachment,
     },
-    tool_help!("task"),
+    tool_help!("task", "task"),
 ];
 
 const MEMORY: &[Command] = &[
@@ -351,91 +359,91 @@ const MEMORY: &[Command] = &[
         options: [],
     ),
     action!(
-        "memory"."get" => ["memory", "get"],
+        "memory"."get" => ["memory", "load"],
         "Read one of a workspace's memories in full",
-        "memory get <workspaceId> <name>",
+        "memory load <workspaceId> <name>",
         args: [("workspaceId", Text), ("name", Text)],
         options: [],
     ),
-    tool_help!("memory"),
+    tool_help!("memory", "memory"),
 ];
 
 const SKILLS: &[Command] = &[
     action!(
-        "skills"."search" => ["skills", "search"],
+        "skills"."search" => ["skill", "search"],
         "Find the account's skills as a workspace sees them",
-        "skills search <workspaceId> [--q TEXT] [--limit N] [--offset N]",
+        "skill search <workspaceId> [q] [--limit N] [--offset N]",
         args: [("workspaceId", Text)],
+        optional: [("q", Text)],
         options: [
-            ("q", "q", Text, "Text in a skill's name or description, 3 characters or more"),
             ("limit", "limit", Whole, "At most this many (at most 100; default every match)"),
             ("offset", "offset", Whole, "Skip this many"),
         ],
     ),
     action!(
-        "skills"."get" => ["skills", "get"],
+        "skills"."get" => ["skill", "load"],
         "Read one file of a skill; skill://<name> reads its SKILL.md",
-        "skills get <workspaceId> <uri>",
+        "skill load <workspaceId> <uri>",
         args: [("workspaceId", Text), ("uri", Text)],
         options: [],
     ),
-    tool_help!("skills"),
+    tool_help!("skill", "skills"),
 ];
 
 const EVENTS: &[Command] = &[
     action!(
-        "events"."list" => ["events", "list"],
+        "events"."list" => ["event", "list"],
         "List the account's events",
-        "events list",
+        "event list",
         args: [],
         options: [],
     ),
     action!(
-        "events"."create" => ["events", "create"],
+        "events"."create" => ["event", "create"],
         "Define a named signal that workspaces publish and triggers react to",
-        "events create <name> [--payload-guidelines TEXT]",
+        "event create <name> [--payload-guidelines TEXT]",
         args: [("name", Text)],
         options: [("payload-guidelines", "payloadGuidelines", Prose, "What a publisher should put in the payload (@file or -)")],
     ),
     action!(
-        "events"."get" => ["events", "get"],
+        "events"."get" => ["event", "get"],
         "Get an event",
-        "events get <eventId>",
+        "event get <eventId>",
         args: [("eventId", Text)],
         options: [],
     ),
     action!(
-        "events"."update" => ["events", "update"],
+        "events"."update" => ["event", "update"],
         "Replace an event's payload guidelines; its name is fixed",
-        "events update <eventId> <payloadGuidelines>",
+        "event update <eventId> <payloadGuidelines>",
         args: [("eventId", Text), ("payloadGuidelines", Prose)],
         options: [],
     ),
     action!(
-        "events"."delete" => ["events", "delete"],
+        "events"."delete" => ["event", "delete"],
         "Delete an event; its triggers stop firing",
-        "events delete <eventId>",
+        "event delete <eventId>",
         args: [("eventId", Text)],
         options: [],
     ),
     action!(
-        "events"."listTasks" => ["events", "list-tasks"],
+        "events"."listTasks" => ["event", "list-tasks"],
         "List the tasks an event has spawned",
-        "events list-tasks <eventId>",
+        "event list-tasks <eventId>",
         args: [("eventId", Text)],
         options: [],
     ),
     action!(
-        "events"."listTriggers" => ["events", "list-triggers"],
+        "events"."listTriggers" => ["event", "list-triggers"],
         "List an event's triggers",
-        "events list-triggers <eventId>",
+        "event list-triggers <eventId>",
         args: [("eventId", Text)],
         options: [],
     ),
     action!(
-        "events"."createTrigger" => ["events", "create-trigger"],
+        "events"."createTrigger" => ["event", "create-trigger"],
         "When an event fires, create a task in a workspace, or an add-on's work in its target",
-        "events create-trigger <eventId> --title TEXT [--workspace-id ID] [--body TEXT] [--assignee agent|human] [--cron-schedule CRON] [--allow-all-commands] [--emit-event-id ID] [--target-kind KIND --target-id ID]",
+        "event create-trigger <eventId> --title TEXT [--workspace-id ID] [--body TEXT] [--assignee agent|human] [--cron-schedule CRON] [--allow-all-commands] [--emit-event-id ID] [--target-kind KIND --target-id ID]",
         args: [("eventId", Text)],
         options: [
             ("title", "title", Text, "The task's title; {{EVENT_SUBJECT}} is the event's subject"),
@@ -450,16 +458,16 @@ const EVENTS: &[Command] = &[
         ],
     ),
     action!(
-        "events"."getTrigger" => ["events", "get-trigger"],
+        "events"."getTrigger" => ["event", "get-trigger"],
         "Get an event trigger",
-        "events get-trigger <triggerId>",
+        "event get-trigger <triggerId>",
         args: [("triggerId", Text)],
         options: [],
     ),
     action!(
-        "events"."updateTrigger" => ["events", "update-trigger"],
+        "events"."updateTrigger" => ["event", "update-trigger"],
         "Rewrite an event trigger: send the fields to keep as well",
-        "events update-trigger <triggerId> --title TEXT [--workspace-id ID] [--body TEXT] [--assignee agent|human] [--cron-schedule CRON] [--allow-all-commands] [--emit-event-id ID] [--target-kind KIND --target-id ID]",
+        "event update-trigger <triggerId> --title TEXT [--workspace-id ID] [--body TEXT] [--assignee agent|human] [--cron-schedule CRON] [--allow-all-commands] [--emit-event-id ID] [--target-kind KIND --target-id ID]",
         args: [("triggerId", Text)],
         options: [
             ("title", "title", Text, "The task's title; {{EVENT_SUBJECT}} is the event's subject"),
@@ -474,27 +482,27 @@ const EVENTS: &[Command] = &[
         ],
     ),
     action!(
-        "events"."deleteTrigger" => ["events", "delete-trigger"],
+        "events"."deleteTrigger" => ["event", "delete-trigger"],
         "Delete an event trigger",
-        "events delete-trigger <triggerId>",
+        "event delete-trigger <triggerId>",
         args: [("triggerId", Text)],
         options: [],
     ),
-    tool_help!("events"),
+    tool_help!("event", "events"),
 ];
 
 const WORKFLOWS: &[Command] = &[
     action!(
-        "workflows"."list" => ["workflows", "list"],
+        "workflows"."list" => ["workflow", "list"],
         "List the account's workflows",
-        "workflows list",
+        "workflow list",
         args: [],
         options: [],
     ),
     action!(
-        "workflows"."create" => ["workflows", "create"],
+        "workflows"."create" => ["workflow", "create"],
         "Create a workflow: a graph of events and the workspaces they hand off to",
-        "workflows create <name> [--description TEXT] [--start-event-id ID]",
+        "workflow create <name> [--description TEXT] [--start-event-id ID]",
         args: [("name", Text)],
         options: [
             ("description", "description", Prose, "What the workflow is for (@file or -)"),
@@ -502,23 +510,23 @@ const WORKFLOWS: &[Command] = &[
         ],
     ),
     action!(
-        "workflows"."get" => ["workflows", "get"],
+        "workflows"."get" => ["workflow", "get"],
         "Get a workflow, with its steps",
-        "workflows get <workflowId>",
+        "workflow get <workflowId>",
         args: [("workflowId", Text)],
         options: [],
     ),
     action!(
-        "workflows"."getText" => ["workflows", "get-text"],
+        "workflows"."getText" => ["workflow", "get-text"],
         "Get a workflow's graph as an indented document",
-        "workflows get-text <workflowId>",
+        "workflow get-text <workflowId>",
         args: [("workflowId", Text)],
         options: [],
     ),
     action!(
-        "workflows"."update" => ["workflows", "update"],
+        "workflows"."update" => ["workflow", "update"],
         "Update a workflow: only the fields given change",
-        "workflows update <workflowId> [--name NAME] [--description TEXT] [--start-event-id ID] [--layout JSON]",
+        "workflow update <workflowId> [--name NAME] [--description TEXT] [--start-event-id ID] [--layout JSON]",
         args: [("workflowId", Text)],
         options: [
             ("name", "name", Text, "A new name"),
@@ -528,30 +536,30 @@ const WORKFLOWS: &[Command] = &[
         ],
     ),
     action!(
-        "workflows"."delete" => ["workflows", "delete"],
+        "workflows"."delete" => ["workflow", "delete"],
         "Delete a workflow",
-        "workflows delete <workflowId>",
+        "workflow delete <workflowId>",
         args: [("workflowId", Text)],
         options: [],
     ),
     action!(
-        "workflows"."replaceFromText" => ["workflows", "replace-from-text"],
+        "workflows"."replaceFromText" => ["workflow", "replace-from-text"],
         "Replace a workflow's whole graph with an indented document",
-        "workflows replace-from-text <workflowId> <text>",
+        "workflow replace-from-text <workflowId> <text>",
         args: [("workflowId", Text), ("text", Prose)],
         options: [],
     ),
     action!(
-        "workflows"."listSteps" => ["workflows", "list-steps"],
+        "workflows"."listSteps" => ["workflow", "list-steps"],
         "List a workflow's steps",
-        "workflows list-steps <workflowId>",
+        "workflow list-steps <workflowId>",
         args: [("workflowId", Text)],
         options: [],
     ),
     action!(
-        "workflows"."createStep" => ["workflows", "create-step"],
+        "workflows"."createStep" => ["workflow", "create-step"],
         "Add a step: when an event fires, create a task in a workspace",
-        "workflows create-step <workflowId> --event-id ID --workspace-id ID --title TEXT [--body TEXT] [--assignee agent|human] [--allow-all-commands] [--emit-event-id ID]",
+        "workflow create-step <workflowId> --event-id ID --workspace-id ID --title TEXT [--body TEXT] [--assignee agent|human] [--allow-all-commands] [--emit-event-id ID]",
         args: [("workflowId", Text)],
         options: [
             ("event-id", "eventId", Text, "The event the step reacts to"),
@@ -564,41 +572,41 @@ const WORKFLOWS: &[Command] = &[
         ],
     ),
     action!(
-        "workflows"."deleteStep" => ["workflows", "delete-step"],
+        "workflows"."deleteStep" => ["workflow", "delete-step"],
         "Delete a workflow's step",
-        "workflows delete-step <workflowId> <stepId>",
+        "workflow delete-step <workflowId> <stepId>",
         args: [("workflowId", Text), ("stepId", Text)],
         options: [],
     ),
     action!(
-        "workflows"."listTasks" => ["workflows", "list-tasks"],
+        "workflows"."listTasks" => ["workflow", "list-tasks"],
         "List the tasks a workflow has spawned",
-        "workflows list-tasks <workflowId>",
+        "workflow list-tasks <workflowId>",
         args: [("workflowId", Text)],
         options: [],
     ),
-    tool_help!("workflows"),
+    tool_help!("workflow", "workflows"),
 ];
 
 const MACHINES: &[Command] = &[
     action!(
-        "machines"."list" => ["machines", "list"],
+        "machines"."list" => ["machine", "list"],
         "List the machines running agentrqd, and the agents on them",
-        "machines list",
+        "machine list",
         args: [],
         options: [],
     ),
     action!(
-        "machines"."createEnrolmentCode" => ["machines", "create-enrolment-code"],
+        "machines"."createEnrolmentCode" => ["machine", "create-enrolment-code"],
         "Mint a one-time code that enrols a new machine with agentrqd",
-        "machines create-enrolment-code",
+        "machine create-enrolment-code",
         args: [],
         options: [],
     ),
     action!(
-        "machines"."launchAgent" => ["machines", "launch-agent"],
+        "machines"."launchAgent" => ["machine", "launch-agent"],
         "Start an agent for a workspace on one of the account's machines",
-        "machines launch-agent <workspaceId> <machineId> <claude-code|acp-gateway> [--model M] [--effort E] [--autocompact W] [--agent A] [--acp-version V]",
+        "machine launch-agent <workspaceId> <machineId> <claude-code|acp-gateway> [--model M] [--effort E] [--autocompact W] [--agent A] [--acp-version V]",
         args: [("workspaceId", Text), ("machineId", Text), ("kind", Text)],
         options: [
             ("model", "model", Text, "The model, such as opus (default: the agent's)"),
@@ -609,13 +617,13 @@ const MACHINES: &[Command] = &[
         ],
     ),
     action!(
-        "machines"."stopAgent" => ["machines", "stop-agent"],
+        "machines"."stopAgent" => ["machine", "stop-agent"],
         "Stop a workspace's agent, ending whatever it is in the middle of",
-        "machines stop-agent <workspaceId>",
+        "machine stop-agent <workspaceId>",
         args: [("workspaceId", Text)],
         options: [],
     ),
-    tool_help!("machines"),
+    tool_help!("machine", "machines"),
 ];
 
 /// Every command, in the order the help lists them.
@@ -639,15 +647,21 @@ fn send(
     tool: &str,
     action: &str,
     args: &[Arg],
+    optional: &[Arg],
     fields: &[Field],
 ) -> Result<Outcome> {
-    if let Some(extra) = ctx.args.positionals.get(args.len()) {
+    if let Some(extra) = ctx.args.positionals.get(args.len() + optional.len()) {
         return Err(Error::usage(format!("unexpected argument \"{extra}\"")));
     }
     let mut payload = more_payload(ctx)?;
     for (index, (key, kind)) in args.iter().enumerate() {
         let raw = ctx.required(index, key)?;
         payload.insert((*key).to_owned(), read(ctx, &raw, key, *kind)?);
+    }
+    for (index, (key, kind)) in optional.iter().enumerate() {
+        if let Some(raw) = ctx.args.positionals.get(args.len() + index).cloned() {
+            payload.insert((*key).to_owned(), read(ctx, &raw, key, *kind)?);
+        }
     }
     for (flag, key, kind) in fields {
         if *kind == Kind::Flag {
@@ -660,6 +674,13 @@ fn send(
         }
     }
     ctx.action(tool, action, Value::Object(payload))
+}
+
+/// An option the command cannot do without.
+fn required_option(ctx: &Ctx<'_>, flag: &str) -> Result<String> {
+    ctx.value(flag)
+        .map(str::to_owned)
+        .ok_or_else(|| Error::usage(format!("missing required option --{flag}")))
 }
 
 /// `--payload`: an object, or nothing.
@@ -701,11 +722,11 @@ fn read(ctx: &mut Ctx<'_>, raw: &str, name: &str, kind: Kind) -> Result<Value> {
     })
 }
 
-/// `task get-attachment`: the file, written to disk.
+/// `attachment get`: the file, written to disk.
 fn get_attachment(ctx: &mut Ctx<'_>) -> Result<Outcome> {
-    let workspace_id = ctx.required(0, "workspaceId")?;
-    let task_id = ctx.required(1, "taskId")?;
-    let attachment_id = ctx.required(2, "attachmentId")?;
+    let attachment_id = ctx.required(0, "attachmentId")?;
+    let workspace_id = required_option(ctx, "workspace")?;
+    let task_id = required_option(ctx, "task")?;
     let answer = ctx.client.call_action(
         "task",
         "getAttachment",
@@ -753,33 +774,114 @@ mod tests {
         )
     }
 
-    /// The camelCase action a command's last word names: `update-status`
-    /// is `updateStatus`.
-    fn camel(kebab: &str) -> String {
-        let mut words = kebab.split('-');
-        let first = words.next().unwrap_or_default().to_owned();
-        words.fold(first, |mut out, word| {
-            let mut chars = word.chars();
-            out.extend(chars.next().map(|c| c.to_ascii_uppercase()));
-            out.push_str(chars.as_str());
-            out
-        })
-    }
+    /// Every command, and the action of the server's it sends. The names
+    /// follow agentrq-ws's: a singular noun, `task status` and `task body`
+    /// for a task's updates, `reply` on its own, `attachment get`, `load` to
+    /// read, and every other action in kebab-case.
+    const NAMES: &[(&str, &str)] = &[
+        ("workspace list", "workspace.list"),
+        ("workspace create", "workspace.create"),
+        ("workspace get", "workspace.get"),
+        ("workspace update", "workspace.update"),
+        ("workspace stats", "workspace.stats"),
+        ("workspace fork", "workspace.fork"),
+        ("workspace merge-fork", "workspace.mergeFork"),
+        ("workspace help", "workspace.help"),
+        ("task list", "task.list"),
+        ("task list-all", "task.listAll"),
+        ("task create", "task.create"),
+        ("task get", "task.get"),
+        ("task messages", "task.messages"),
+        ("task changes", "task.changes"),
+        ("reply", "task.reply"),
+        ("task follow-up", "task.followUp"),
+        ("task respond", "task.respond"),
+        ("task status", "task.updateStatus"),
+        ("task sort-order", "task.updateSortingOrder"),
+        ("task assignee", "task.updateAssignee"),
+        ("task allow-all", "task.updateAllowAll"),
+        ("task body", "task.updateBody"),
+        ("task schedule", "task.updateSchedule"),
+        ("task delete", "task.delete"),
+        ("attachment get", "task.getAttachment"),
+        ("task help", "task.help"),
+        ("memory list", "memory.list"),
+        ("memory load", "memory.get"),
+        ("memory help", "memory.help"),
+        ("skill search", "skills.search"),
+        ("skill load", "skills.get"),
+        ("skill help", "skills.help"),
+        ("event list", "events.list"),
+        ("event create", "events.create"),
+        ("event get", "events.get"),
+        ("event update", "events.update"),
+        ("event delete", "events.delete"),
+        ("event list-tasks", "events.listTasks"),
+        ("event list-triggers", "events.listTriggers"),
+        ("event create-trigger", "events.createTrigger"),
+        ("event get-trigger", "events.getTrigger"),
+        ("event update-trigger", "events.updateTrigger"),
+        ("event delete-trigger", "events.deleteTrigger"),
+        ("event help", "events.help"),
+        ("workflow list", "workflows.list"),
+        ("workflow create", "workflows.create"),
+        ("workflow get", "workflows.get"),
+        ("workflow get-text", "workflows.getText"),
+        ("workflow update", "workflows.update"),
+        ("workflow delete", "workflows.delete"),
+        ("workflow replace-from-text", "workflows.replaceFromText"),
+        ("workflow list-steps", "workflows.listSteps"),
+        ("workflow create-step", "workflows.createStep"),
+        ("workflow delete-step", "workflows.deleteStep"),
+        ("workflow list-tasks", "workflows.listTasks"),
+        ("workflow help", "workflows.help"),
+        ("machine list", "machines.list"),
+        (
+            "machine create-enrolment-code",
+            "machines.createEnrolmentCode",
+        ),
+        ("machine launch-agent", "machines.launchAgent"),
+        ("machine stop-agent", "machines.stopAgent"),
+        ("machine help", "machines.help"),
+        ("pano save", "pano.save"),
+        ("pano edit", "pano.edit"),
+        ("pano read", "pano.read"),
+        ("pano comment", "pano.comment"),
+        ("pano attach", "pano.attach"),
+        ("pano delete", "pano.delete"),
+        ("pano help", "pano.help"),
+    ];
 
-    /// `<name>` arguments in a usage line, as values to run it with.
-    fn positionals(usage: &str) -> Vec<&'static str> {
-        usage
-            .split_whitespace()
-            .filter(|word| word.starts_with('<'))
-            .map(|_| "1")
-            .collect()
+    /// The commands that send no single action: `tools` lists, `call` sends
+    /// whatever it is given.
+    const NO_ACTION: &[&str] = &["tools help", "tools", "call"];
+
+    /// A command line that runs `command`: its path, a value for each
+    /// `<argument>` of its usage, and the options it cannot do without.
+    fn argv(command: &Command, file: &str) -> Vec<String> {
+        let mut argv: Vec<String> = command.path.iter().map(|word| (*word).to_owned()).collect();
+        let positionals = command.usage.split_whitespace().skip(command.path.len());
+        argv.extend(
+            positionals
+                .take_while(|word| word.starts_with('<'))
+                .map(|_| "1".to_owned()),
+        );
+        let extra: &[&str] = match command.name().as_str() {
+            "attachment get" => &["--workspace", "1", "--task", "1"],
+            "pano save" => &["--title", "t", "--markdown", "m"],
+            "pano edit" => &["--version", "1", "--append", "x"],
+            "pano attach" => &["--file", file],
+            _ => &[],
+        };
+        argv.extend(extra.iter().map(|word| (*word).to_owned()));
+        argv
     }
 
     #[test]
     fn every_action_of_the_server_has_its_command() {
-        // The actions of SUPERVISOR_ACTIONS in agentrq/agentrq, which a test
-        // there keeps equal to the server's: every one must be reached.
-        let expected: &[(&str, &[&str])] = &[
+        // SUPERVISOR_ACTIONS in agentrq/agentrq, which a test there keeps
+        // equal to the server's: each of them, and nothing else, is sent.
+        let server: &[(&str, &[&str])] = &[
             (
                 "workspace",
                 &[
@@ -869,79 +971,56 @@ mod tests {
                 ],
             ),
         ];
-        let mut want = std::collections::BTreeSet::new();
-        for (tool, actions) in expected {
-            want.extend(actions.iter().map(|action| format!("{tool}.{action}")));
-        }
+        let mut want: Vec<String> = server
+            .iter()
+            .flat_map(|(tool, actions)| {
+                actions.iter().map(move |action| format!("{tool}.{action}"))
+            })
+            .collect();
+        let mut sent: Vec<String> = NAMES
+            .iter()
+            .map(|(_, action)| (*action).to_owned())
+            .collect();
+        want.sort();
+        sent.sort();
+        assert_eq!(sent, want);
+    }
+
+    #[test]
+    fn each_command_sends_its_action() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.txt");
         std::fs::write(&file, "a").unwrap();
         let file = file.display().to_string();
-        let mut reached = std::collections::BTreeSet::new();
+        let mut named = Vec::new();
         for command in all() {
-            let server = fake();
-            let mut argv: Vec<&str> = command.path.to_vec();
-            argv.extend(positionals(command.usage));
-            // What the Pano's writes need beyond their arguments.
-            argv.extend(match command.name().as_str() {
-                "pano save" => vec!["--title", "t", "--markdown", "m"],
-                "pano edit" => vec!["--version", "1", "--append", "x"],
-                "pano attach" => vec!["--file", file.as_str()],
-                _ => vec![],
-            });
-            let _ = run(&server, &argv);
-            reached.extend(server.calls().into_iter().map(|(tool, arguments)| {
-                format!("{tool}.{}", arguments["action"].as_str().unwrap_or("?"))
-            }));
-        }
-        reached.remove("help.?");
-        reached.retain(|name| !name.ends_with(".?"));
-        let missing: Vec<_> = want.difference(&reached).collect();
-        assert!(missing.is_empty(), "no command for {missing:?}");
-        let unknown: Vec<_> = reached.difference(&want).collect();
-        assert!(
-            unknown.is_empty(),
-            "commands for actions the server lacks: {unknown:?}"
-        );
-    }
-
-    #[test]
-    fn a_command_is_its_tool_and_its_action_in_kebab_case() {
-        for command in all() {
-            assert!(
-                command.usage.starts_with(&command.name()),
-                "{}",
-                command.usage
-            );
-            let server = fake();
-            let mut argv: Vec<&str> = command.path.to_vec();
-            argv.extend(positionals(command.usage));
-            let _ = run(&server, &argv);
-            let Some((tool, arguments)) = server.calls().into_iter().next() else {
-                continue;
-            };
-            if tool == "help" || command.path.len() < 2 || command.path[0] == "pano" {
-                continue;
-            }
-            assert_eq!(tool, command.path[0], "{}", command.name());
-            assert_eq!(
-                arguments["action"].as_str(),
-                Some(camel(command.path[1]).as_str()),
-                "{}",
-                command.name()
-            );
-            // Every option is a field in kebab-case, and named in the usage.
+            let name = command.name();
+            assert!(command.usage.starts_with(&name), "{}", command.usage);
             for option in command.options {
-                if option.name != "payload" && option.name != "out" {
-                    assert!(
-                        command.usage.contains(&format!("--{}", option.name)),
-                        "{} --{}",
-                        command.name(),
-                        option.name
-                    );
-                }
+                assert!(
+                    option.name == "payload"
+                        || command.usage.contains(&format!("--{}", option.name)),
+                    "{name}: --{} is not in its usage",
+                    option.name
+                );
             }
+            if NO_ACTION.contains(&name.as_str()) {
+                continue;
+            }
+            let server = fake();
+            let argv = argv(command, &file);
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+            // What the answer is does not matter here, only what was sent.
+            let _ = run(&server, &argv);
+            let (tool, arguments) = server.calls().remove(0);
+            let action = arguments["action"].as_str().unwrap_or_default();
+            named.push((name, format!("{tool}.{action}")));
         }
+        let expected: Vec<(String, String)> = NAMES
+            .iter()
+            .map(|(name, action)| ((*name).to_owned(), (*action).to_owned()))
+            .collect();
+        assert_eq!(named, expected);
     }
 
     #[test]
@@ -970,16 +1049,12 @@ mod tests {
         );
 
         let server = fake();
-        run(
-            &server,
-            &["task", "update-sorting-order", "0ws", "0t", "2.5"],
-        )
-        .unwrap();
+        run(&server, &["task", "sort-order", "0ws", "0t", "2.5"]).unwrap();
         assert_eq!(only_call(&server).1["payload"]["sortOrder"], json!(2.5));
 
         for (given, sent) in [("yes", true), ("OFF", false), ("1", true), ("false", false)] {
             let server = fake();
-            run(&server, &["task", "update-allow-all", "0ws", "0t", given]).unwrap();
+            run(&server, &["task", "allow-all", "0ws", "0t", given]).unwrap();
             assert_eq!(only_call(&server).1["payload"]["allowAll"], json!(sent));
         }
 
@@ -1025,7 +1100,7 @@ mod tests {
             &server,
             dir.path(),
             "from stdin",
-            &["task", "reply", "0ws", "0t", "-"],
+            &["reply", "0ws", "0t", "-"],
         )
         .unwrap();
         assert_eq!(only_call(&server).1["payload"]["text"], "from stdin");
@@ -1048,11 +1123,11 @@ mod tests {
             "--limit must be a whole number, 0 or more"
         );
         assert_eq!(
-            err(&["task", "update-sorting-order", "0ws", "0t", "first"]),
+            err(&["task", "sort-order", "0ws", "0t", "first"]),
             "sortOrder must be a number"
         );
         assert_eq!(
-            err(&["task", "update-allow-all", "0ws", "0t", "maybe"]),
+            err(&["task", "allow-all", "0ws", "0t", "maybe"]),
             "allowAll must be true or false"
         );
         assert!(
@@ -1060,11 +1135,11 @@ mod tests {
                 .starts_with("--notification-settings is not valid JSON: ")
         );
         assert_eq!(
-            err(&["events", "list", "--payload", "[1]"]),
+            err(&["event", "list", "--payload", "[1]"]),
             "--payload must be a JSON object"
         );
         assert!(
-            err(&["events", "list", "--payload", "{"]).starts_with("--payload is not valid JSON: ")
+            err(&["event", "list", "--payload", "{"]).starts_with("--payload is not valid JSON: ")
         );
         assert_eq!(server.calls().len(), 0);
     }
@@ -1078,7 +1153,17 @@ mod tests {
             &server,
             dir.path(),
             "",
-            &["task", "get-attachment", "0ws", "0t", "a1", "--out", "."],
+            &[
+                "attachment",
+                "get",
+                "a1",
+                "--workspace",
+                "0ws",
+                "--task",
+                "0t",
+                "--out",
+                ".",
+            ],
         )
         .unwrap();
         assert_eq!(std::fs::read(dir.path().join("notes.txt")).unwrap(), b"hi");
@@ -1109,9 +1194,50 @@ mod tests {
     }
 
     #[test]
+    fn an_optional_argument_is_sent_only_when_given() {
+        let server = fake();
+        run(
+            &server,
+            &["skill", "search", "0ws", "release", "--limit", "5"],
+        )
+        .unwrap();
+        assert_eq!(
+            only_call(&server).1["payload"],
+            json!({"workspaceId": "0ws", "q": "release", "limit": 5})
+        );
+        let server = fake();
+        run(&server, &["skill", "search", "0ws"]).unwrap();
+        assert_eq!(
+            only_call(&server).1["payload"],
+            json!({"workspaceId": "0ws"})
+        );
+    }
+
+    #[test]
+    fn an_attachment_needs_its_workspace_and_task() {
+        let server = fake();
+        for (argv, missing) in [
+            (
+                &["attachment", "get", "a1", "--task", "0t"][..],
+                "--workspace",
+            ),
+            (
+                &["attachment", "get", "a1", "--workspace", "0ws"][..],
+                "--task",
+            ),
+        ] {
+            assert_eq!(
+                run(&server, argv).unwrap_err().to_string(),
+                format!("missing required option {missing}")
+            );
+        }
+        assert_eq!(server.calls().len(), 0);
+    }
+
+    #[test]
     fn a_tool_s_help_is_the_server_s() {
         let server = fake();
-        run(&server, &["events", "help", "createTrigger"]).unwrap();
+        run(&server, &["event", "help", "createTrigger"]).unwrap();
         assert_eq!(
             only_call(&server),
             (

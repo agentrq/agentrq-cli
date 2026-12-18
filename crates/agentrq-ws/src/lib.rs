@@ -37,6 +37,7 @@ agentrq-core's: commands use agentrq-workspace there unless you pass
     server: "agentrq-workspace",
     other_server: "agentrq",
     env: "AGENTRQ_WS",
+    protocol: agentrq_cli::mcp::Protocol::Session,
     manifest_url: "https://github.com/agentrq/agentrq-cli/releases/latest/download/agentrq-ws.json",
     commands: commands::all,
 };

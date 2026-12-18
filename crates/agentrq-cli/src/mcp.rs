@@ -3,9 +3,9 @@
 
 //! A minimal streamable-HTTP MCP client.
 //!
-//! Hand-rolled rather than an SDK: three POSTs of handshake are simpler to
-//! install and to audit than a dependency tree, and this client must start
-//! fast, since an agent starts it for every command.
+//! Hand-rolled rather than an SDK: a handshake of three POSTs, or none, is
+//! simpler to install and to audit than a dependency tree, and this client
+//! must start fast, since an agent starts it for every command.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -20,6 +20,23 @@ use crate::http::{Method, Request, Transport};
 /// offers 2026-07-28; it advertises 2025-11-25 and 2025-06-18, and 2025-06-18
 /// introduced the `MCP-Protocol-Version` header this client sends.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// The stateless revision, which the account server serves: no handshake and
+/// no session.
+pub const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// How a client talks to its server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Protocol {
+    /// A session: `initialize`, the calls, then a DELETE. The workspace
+    /// server's, which keeps one for its agent.
+    Session,
+    /// Revision 2026-07-28: every request stands alone, naming its revision,
+    /// client and capabilities in `_meta` and its method and tool in headers.
+    /// A command is one POST, and there is nothing to close. The account
+    /// server's, which keeps no session.
+    Stateless,
+}
 
 /// How many sessions a request or a handshake tries before "session not
 /// found" fails it.
@@ -45,6 +62,7 @@ pub struct Client<'a> {
     sleep: &'a dyn Fn(Duration),
     name: &'a str,
     version: &'a str,
+    protocol: Protocol,
     session: RefCell<Option<String>>,
     initialized: Cell<bool>,
     next_id: Cell<u64>,
@@ -53,7 +71,7 @@ pub struct Client<'a> {
 
 impl<'a> Client<'a> {
     /// A client for `url`, sending `headers` with every request, that calls
-    /// itself `name` at `version` in its handshake.
+    /// itself `name` at `version` and speaks `protocol`.
     ///
     /// The workspace server takes a call from `agentrq-ws` as the task's own
     /// agent's, since an agent runs it to act for itself, so the name is the
@@ -65,6 +83,7 @@ impl<'a> Client<'a> {
         sleep: &'a dyn Fn(Duration),
         name: &'a str,
         version: &'a str,
+        protocol: Protocol,
     ) -> Self {
         Self {
             url: url.to_owned(),
@@ -73,6 +92,7 @@ impl<'a> Client<'a> {
             sleep,
             name,
             version,
+            protocol,
             session: RefCell::new(None),
             initialized: Cell::new(false),
             next_id: Cell::new(1),
@@ -80,7 +100,10 @@ impl<'a> Client<'a> {
         }
     }
 
-    fn headers(&self) -> Vec<(String, String)> {
+    /// The headers of a request carrying `payload`: a stateless request names
+    /// its revision, method and tool, which the server checks against the
+    /// body.
+    fn headers(&self, payload: Option<&Value>) -> Vec<(String, String)> {
         let mut headers = vec![
             ("content-type".to_owned(), "application/json".to_owned()),
             (
@@ -98,6 +121,18 @@ impl<'a> Client<'a> {
                 PROTOCOL_VERSION.to_owned(),
             ));
         }
+        if let (Protocol::Stateless, Some(payload)) = (self.protocol, payload) {
+            headers.push((
+                "mcp-protocol-version".to_owned(),
+                STATELESS_PROTOCOL_VERSION.to_owned(),
+            ));
+            let method = payload["method"].as_str().unwrap_or_default();
+            headers.push(("mcp-method".to_owned(), method.to_owned()));
+            if method == "tools/call" {
+                let name = payload["params"]["name"].as_str().unwrap_or_default();
+                headers.push(("mcp-name".to_owned(), name.to_owned()));
+            }
+        }
         headers
     }
 
@@ -106,7 +141,7 @@ impl<'a> Client<'a> {
         let body = payload.to_string();
         let mut waited = Duration::ZERO;
         let response = loop {
-            let headers = self.headers();
+            let headers = self.headers(Some(payload));
             let response = self
                 .transport
                 .send(&Request {
@@ -149,13 +184,18 @@ impl<'a> Client<'a> {
                 Some(response.status),
             ));
         }
-        if let Some(session) = response.header("mcp-session-id").filter(|s| !s.is_empty()) {
+        if let Some(session) = response
+            .header("mcp-session-id")
+            .filter(|s| !s.is_empty() && self.protocol == Protocol::Session)
+        {
             *self.session.borrow_mut() = Some(session.to_owned());
         }
         parse_response_body(&text, response.header("content-type").unwrap_or(""))
     }
 
     fn request(&self, method: &str, params: &Value) -> Result<Value> {
+        let params = self.with_meta(params);
+        let params = &params;
         let mut attempt = 1;
         let message = loop {
             let id = self.next_id.get();
@@ -203,6 +243,22 @@ impl<'a> Client<'a> {
         Ok(message.get("result").cloned().unwrap_or(Value::Null))
     }
 
+    /// `params`, with what a stateless request says of itself in `_meta`.
+    fn with_meta(&self, params: &Value) -> Value {
+        let mut params = params.clone();
+        if let (Protocol::Stateless, Value::Object(map)) = (self.protocol, &mut params) {
+            map.insert(
+                "_meta".to_owned(),
+                json!({
+                    "io.modelcontextprotocol/protocolVersion": STATELESS_PROTOCOL_VERSION,
+                    "io.modelcontextprotocol/clientInfo": {"name": self.name, "version": self.version},
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }),
+            );
+        }
+        params
+    }
+
     /// End the session rather than let the server hold it until it decides
     /// the client is gone. Failing here is never interesting: the command
     /// already did its work.
@@ -210,7 +266,7 @@ impl<'a> Client<'a> {
         if self.session.borrow().is_none() {
             return;
         }
-        let headers = self.headers();
+        let headers = self.headers(None);
         *self.session.borrow_mut() = None;
         self.initialized.set(false);
         // The session expires on its own if this does not arrive.
@@ -223,7 +279,7 @@ impl<'a> Client<'a> {
     }
 
     fn connect(&self) -> Result<()> {
-        if self.initialized.get() {
+        if self.initialized.get() || self.protocol == Protocol::Stateless {
             return Ok(());
         }
         let mut attempt = 1;
@@ -429,6 +485,7 @@ mod tests {
             &drop,
             "agentrq-ws",
             "1.2.3",
+            Protocol::Session,
         )
     }
 
@@ -437,6 +494,60 @@ mod tests {
             status: 200,
             headers: vec![("content-type".into(), "text/event-stream".into())],
             body: body.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_stateless_client_sends_each_request_alone() {
+        let server = FakeServer::with_action_tools(&["task"]);
+        let client = Client::new(
+            "https://core.test/mcp",
+            vec![("Authorization".into(), "Bearer t".into())],
+            &server,
+            &drop,
+            "agentrq-core",
+            "1.2.3",
+            Protocol::Stateless,
+        );
+        // A session id it is handed anyway is not one to send back.
+        let mut answer = json_response(
+            200,
+            &json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "ok"}]}}),
+        );
+        answer
+            .headers
+            .push(("mcp-session-id".into(), "sess-9".into()));
+        server.reply(Ok(answer));
+        let mut payload = Map::new();
+        payload.insert("taskId".into(), json!("t1"));
+        let outcome = client.call_action("task", "get", payload, None).unwrap();
+        assert_eq!(outcome.text, "ok");
+        assert_eq!(client.list_tools().unwrap().len(), 1);
+        client.close();
+
+        // No handshake before, and nothing to close after.
+        assert_eq!(server.methods(), ["tools/call", "tools/list"]);
+        let seen = server.seen.borrow();
+        assert_eq!(seen.len(), 2);
+        let meta = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "agentrq-core", "version": "1.2.3"},
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        assert_eq!(
+            seen[0].body["params"],
+            json!({"name": "task", "arguments": {"action": "get", "payload": {"taskId": "t1"}}, "_meta": meta})
+        );
+        assert_eq!(seen[1].body["params"], json!({"_meta": meta}));
+        for (request, method, name) in [
+            (&seen[0], "tools/call", Some("task")),
+            (&seen[1], "tools/list", None),
+        ] {
+            assert_eq!(request.header("mcp-protocol-version"), Some("2026-07-28"));
+            assert_eq!(request.header("mcp-method"), Some(method));
+            assert_eq!(request.header("mcp-name"), name);
+            assert_eq!(request.header("mcp-session-id"), None);
+            assert_eq!(request.header("authorization"), Some("Bearer t"));
         }
     }
 
@@ -650,14 +761,30 @@ mod tests {
             inner: FakeServer::default(),
             drops: Cell::new(1),
         };
-        let client = Client::new("https://x", Vec::new(), &flaky, &drop, "test-cli", "1");
+        let client = Client::new(
+            "https://x",
+            Vec::new(),
+            &flaky,
+            &drop,
+            "test-cli",
+            "1",
+            Protocol::Session,
+        );
         assert_eq!(client.call_tool("x", Map::new()).unwrap().text, "ok");
 
         let gone = Flaky {
             inner: FakeServer::default(),
             drops: Cell::new(3),
         };
-        let client = Client::new("https://x", Vec::new(), &gone, &drop, "test-cli", "1");
+        let client = Client::new(
+            "https://x",
+            Vec::new(),
+            &gone,
+            &drop,
+            "test-cli",
+            "1",
+            Protocol::Session,
+        );
         assert!(
             client
                 .call_tool("x", Map::new())
@@ -667,7 +794,15 @@ mod tests {
 
         let server = FakeServer::default();
         let broken = Broken(&server);
-        let client = Client::new("https://x", Vec::new(), &broken, &drop, "test-cli", "1");
+        let client = Client::new(
+            "https://x",
+            Vec::new(),
+            &broken,
+            &drop,
+            "test-cli",
+            "1",
+            Protocol::Session,
+        );
         assert_eq!(
             client.call_tool("x", Map::new()).unwrap_err().to_string(),
             "server returned HTTP 500"
@@ -688,14 +823,30 @@ mod tests {
         let server = FakeServer::default();
         server.reply(limited("2"));
         server.reply(limited("x"));
-        let client = Client::new("https://x", Vec::new(), &server, &sleep, "test-cli", "1");
+        let client = Client::new(
+            "https://x",
+            Vec::new(),
+            &server,
+            &sleep,
+            "test-cli",
+            "1",
+            Protocol::Session,
+        );
         assert_eq!(client.call_tool("x", Map::new()).unwrap().text, "ok");
         assert_eq!(*waits.borrow(), [2, 1]);
 
         let server = FakeServer::default();
         server.reply(limited("59"));
         server.reply(limited("5"));
-        let client = Client::new("https://x", Vec::new(), &server, &sleep, "test-cli", "1");
+        let client = Client::new(
+            "https://x",
+            Vec::new(),
+            &server,
+            &sleep,
+            "test-cli",
+            "1",
+            Protocol::Session,
+        );
         assert_eq!(
             client.call_tool("x", Map::new()).unwrap_err().to_string(),
             "server returned HTTP 429"
