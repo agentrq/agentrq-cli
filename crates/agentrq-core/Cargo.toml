@@ -1,0 +1,28 @@
+[package]
+name = "agentrq-core"
+description = "AgentRQ account client: drive every workspace, task, event, workflow and machine of an AgentRQ account from the command line"
+readme = "README.md"
+keywords = ["agentrq", "supervisor", "mcp", "cli"]
+categories = ["command-line-utilities"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "agentrq-core"
+path = "src/main.rs"
+
+[dependencies]
+agentrq-cli.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+agentrq-cli = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tiny_http.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,32 @@
+[package]
+name = "agentrq-cli"
+description = "What every AgentRQ command-line client shares: MCP over HTTP, .mcp.json, arguments, help and the signed self-update"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The in-memory server and downloads the clients' tests run their commands
+# against. Never on in a release build.
+testing = []
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true, features = ["fast"] }
+tempfile.workspace = true
+tiny_http.workspace = true
+
+[lints]
+workspace = true
