@@ -1,4 +1,6 @@
 /target
-/npm/*/src/
+# A package gets the launcher and the licence copied in when it is published.
+/npm/agentrq-*/src/
+/npm/agentrq-*/LICENSE
 node_modules/
 coverage/

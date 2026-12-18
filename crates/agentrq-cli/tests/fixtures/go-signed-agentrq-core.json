@@ -1,0 +1,21 @@
+{
+  "version": "1.2.3",
+  "artifacts": {
+    "darwin/arm64": {
+      "url": "https://github.com/agentrq/agentrq-cli/releases/download/v1.2.3/agentrq-core_darwin_arm64",
+      "sha256": "6e079ad68e7fd16d03bee4d251bd4523d3898acc44254d7f37a4a21f11215fb8",
+      "size": 19
+    },
+    "linux/amd64": {
+      "url": "https://github.com/agentrq/agentrq-cli/releases/download/v1.2.3/agentrq-core_linux_amd64",
+      "sha256": "fadd7bd94ccf408215fa70c941535ee04f5837ff6cd6514092584a80c9017768",
+      "size": 18
+    },
+    "windows/arm64": {
+      "url": "https://github.com/agentrq/agentrq-cli/releases/download/v1.2.3/agentrq-core_windows_arm64.exe",
+      "sha256": "a7795a5298ded8c70b32d91bcbf0d300312642b2e40e54b7c77602201f3dadc8",
+      "size": 21
+    }
+  },
+  "signature": "e56de26fb63e8708eca2bef62c5172f3a3fb930a2ecd58b35dc7eb06f3970106bcb4ebfa1ccc9fd8c721a56867b737e683acae5d1da71534cff9a089a21f9201"
+}

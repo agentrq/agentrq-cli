@@ -15,6 +15,9 @@ agentrq-ws workspace
 
 ## Install
 
+With Node.js, `npx -y @agentrq/agentrq-ws@latest workspace` runs the latest release,
+and installs it the first time.
+
 Each release attaches a build for Linux, macOS and Windows, on x86-64 and arm64,
 to [the release page](https://github.com/agentrq/agentrq-cli/releases/latest).
 Download the one for your machine, make it executable and put it on your

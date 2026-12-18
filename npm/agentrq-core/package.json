@@ -1,0 +1,42 @@
+{
+  "name": "@agentrq/agentrq-core",
+  "version": "0.0.0",
+  "description": "AgentRQ account client: drive every workspace, task, event, workflow and machine of an AgentRQ account from the command line, using a supervisor's .mcp.json. Runs the agentrq-core binary for this machine, which keeps itself at the latest signed release",
+  "keywords": [
+    "agentrq",
+    "supervisor",
+    "mcp",
+    "cli",
+    "tasks"
+  ],
+  "homepage": "https://github.com/agentrq/agentrq-cli/tree/main/crates/agentrq-core",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agentrq/agentrq-cli.git",
+    "directory": "npm/agentrq-core"
+  },
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "bin": {
+    "agentrq-core": "bin/agentrq-core.js"
+  },
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.6.0"
+  },
+  "agentrq": {
+    "binary": "agentrq-core",
+    "releaseKey": ""
+  }
+}

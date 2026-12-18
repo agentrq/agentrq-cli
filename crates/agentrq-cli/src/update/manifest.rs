@@ -81,6 +81,39 @@ impl Manifest {
         out.into_bytes()
     }
 
+    /// The manifest as a release publishes it: what Go's
+    /// `json.MarshalIndent(m, "", "  ")` makes of it, as agentrqd-release
+    /// writes one.
+    pub fn to_published_json(&self) -> String {
+        let mut out = String::from("{\n  \"version\": ");
+        go_string(&mut out, &self.version);
+        out.push_str(",\n  \"artifacts\": ");
+        match &self.artifacts {
+            None => out.push_str("null"),
+            Some(artifacts) if artifacts.is_empty() => out.push_str("{}"),
+            Some(artifacts) => {
+                out.push('{');
+                for (i, (platform, artifact)) in artifacts.iter().enumerate() {
+                    out.push_str(if i > 0 { ",\n    " } else { "\n    " });
+                    go_string(&mut out, platform);
+                    out.push_str(": {\n      \"url\": ");
+                    go_string(&mut out, &artifact.url);
+                    out.push_str(",\n      \"sha256\": ");
+                    go_string(&mut out, &artifact.sha256);
+                    if artifact.size != 0 {
+                        let _ = write!(out, ",\n      \"size\": {}", artifact.size);
+                    }
+                    out.push_str("\n    }");
+                }
+                out.push_str("\n  }");
+            }
+        }
+        out.push_str(",\n  \"signature\": ");
+        go_string(&mut out, &self.signature);
+        out.push_str("\n}");
+        out
+    }
+
     /// Check the signature against `key`, the release key in hex.
     pub fn verify(&self, key: &str) -> Result<(), String> {
         if key.is_empty() {
@@ -255,6 +288,39 @@ pub(crate) mod tests {
         serde_json::json!({"version": manifest.version, "artifacts": artifacts, "signature": manifest.signature})
             .to_string()
             .into_bytes()
+    }
+
+    /// A manifest agentrqd-release signed, as it wrote it, with a throwaway
+    /// key: `cargo test` holds the Rust side to Go's bytes.
+    pub const GO_SIGNED: &str = include_str!("../../tests/fixtures/go-signed-agentrq-core.json");
+
+    #[test]
+    fn publishes_a_manifest_as_agentrqd_release_writes_it() {
+        let manifest = Manifest::parse(GO_SIGNED.as_bytes()).unwrap();
+        assert_eq!(format!("{}\n", manifest.to_published_json()), GO_SIGNED);
+        let mut odd = Manifest {
+            version: "1.0.0-<rc>".into(),
+            artifacts: None,
+            signature: "s".into(),
+        };
+        assert_eq!(
+            odd.to_published_json(),
+            "{\n  \"version\": \"1.0.0-\\u003crc\\u003e\",\n  \"artifacts\": null,\n  \"signature\": \"s\"\n}"
+        );
+        odd.artifacts = Some(BTreeMap::from([(
+            "linux/amd64".to_owned(),
+            Artifact {
+                url: "https://x/a".into(),
+                sha256: "00".into(),
+                size: 0,
+            },
+        )]));
+        assert_eq!(
+            odd.to_published_json(),
+            "{\n  \"version\": \"1.0.0-\\u003crc\\u003e\",\n  \"artifacts\": {\n    \"linux/amd64\": {\n      \"url\": \"https://x/a\",\n      \"sha256\": \"00\"\n    }\n  },\n  \"signature\": \"s\"\n}"
+        );
+        odd.artifacts = Some(BTreeMap::new());
+        assert!(odd.to_published_json().contains("\"artifacts\": {},"));
     }
 
     #[test]

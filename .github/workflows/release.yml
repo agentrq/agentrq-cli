@@ -1,0 +1,271 @@
+name: Release
+
+# On a v* tag: builds both clients for every platform, signs the manifest each
+# one updates itself from with agentrqd's release key, publishes the GitHub
+# release, then the npm packages that install them.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Linux builds are static (musl), so they run on any distribution.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, goos: linux, goarch: amd64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, goos: linux, goarch: arm64 }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, goos: darwin, goarch: amd64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, goos: darwin, goarch: arm64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, goos: windows, goarch: amd64 }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, goos: windows, goarch: arm64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # A build without the key is a binary that can never update itself,
+      # which fails silently, months later, on somebody else's machine.
+      - name: Require the release key
+        env:
+          PUBKEY: ${{ secrets.AGENTRQD_RELEASE_PUBKEY }}
+        run: |
+          if ! printf '%s' "${PUBKEY}" | grep -qE '^[0-9a-f]{64}$'; then
+            echo "::error::AGENTRQD_RELEASE_PUBKEY must be agentrqd's 64-hex-digit release public key."
+            exit 1
+          fi
+
+      - name: Work out the version
+        id: version
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if ! printf '%s' "${VERSION}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::${GITHUB_REF_NAME} is not a release tag: v followed by x.y.z"
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+
+      - name: Install musl
+        if: matrix.goos == 'linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+
+      # Named the way agentrq-release reads the platform back out of a file.
+      - name: Build
+        env:
+          AGENTRQ_CLI_VERSION: ${{ steps.version.outputs.version }}
+          AGENTRQ_CLI_RELEASE_KEY: ${{ secrets.AGENTRQD_RELEASE_PUBKEY }}
+        run: |
+          set -eu
+          cargo build --release --locked --target ${{ matrix.target }} -p agentrq-ws -p agentrq-core
+          ext=""; [ "${{ matrix.goos }}" = windows ] && ext=".exe"
+          mkdir -p dist
+          for name in agentrq-ws agentrq-core; do
+            cp "target/${{ matrix.target }}/release/${name}${ext}" "dist/${name}_${{ matrix.goos }}_${{ matrix.goarch }}${ext}"
+          done
+
+      # The same check a running binary makes before it swaps a new build in:
+      # it starts here, and it is the version the release names.
+      - name: Check each runs and knows its version
+        env:
+          AGENTRQ_WS_NO_UPDATE: '1'
+          AGENTRQ_CORE_NO_UPDATE: '1'
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          ext=""; [ "${{ matrix.goos }}" = windows ] && ext=".exe"
+          for name in agentrq-ws agentrq-core; do
+            said="$("./dist/${name}_${{ matrix.goos }}_${{ matrix.goarch }}${ext}" --version | tr -d '\r')"
+            [ "${said}" = "${VERSION}" ] || { echo "::error::${name} says ${said}, not ${VERSION}"; exit 1; }
+          done
+
+      - name: Upload the builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: build_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Sign and publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download the builds
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: build_*
+          merge-multiple: true
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build the signer
+        run: cargo build --release --locked -p agentrq-release
+
+      # Signed here and nowhere else: the private key exists only as a secret
+      # in this job, and reaches the signer through its environment.
+      - name: Sign the manifests
+        env:
+          VERSION: ${{ github.ref_name }}
+          AGENTRQD_RELEASE_KEY: ${{ secrets.AGENTRQD_RELEASE_KEY }}
+        run: |
+          set -eu
+          VERSION="${VERSION#v}"
+          for name in agentrq-ws agentrq-core; do
+            target/release/agentrq-release manifest --name "${name}" --version "${VERSION}" \
+              --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}" \
+              dist > "dist/${name}.json"
+          done
+
+      # A manifest that does not verify against the key in the binaries is a
+      # release every one of them refuses: found here, it costs minutes.
+      - name: Verify the manifests against the shipped key
+        env:
+          VERSION: ${{ github.ref_name }}
+          AGENTRQD_RELEASE_PUBKEY: ${{ secrets.AGENTRQD_RELEASE_PUBKEY }}
+        run: |
+          set -eu
+          for name in agentrq-ws agentrq-core; do
+            target/release/agentrq-release verify --name "${name}" --version "${VERSION#v}" dist
+          done
+
+      # A draft until every file is in it: only a published release is the
+      # latest one, which every installed client reads, so none of them sees
+      # a release whose builds are still arriving.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          (cd dist && sha256sum agentrq-ws_* agentrq-core_* > checksums.txt)
+          gh release create "${TAG}" --draft --verify-tag --title "${TAG}" --generate-notes \
+            dist/agentrq-ws_* dist/agentrq-core_* dist/checksums.txt dist/agentrq-ws.json dist/agentrq-core.json
+          gh release edit "${TAG}" --draft=false --latest
+
+  npm:
+    name: Publish ${{ matrix.name }} to npm
+    needs: release
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [agentrq-ws, agentrq-core]
+    permissions:
+      contents: read
+      # npm trusted publishing: the runner mints an OIDC token that npm
+      # exchanges for a short-lived publish credential, with provenance.
+      id-token: write
+    defaults:
+      run:
+        working-directory: npm/${{ matrix.name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          registry-url: 'https://registry.npmjs.org'
+
+      # Trusted publishing needs npm 11.5.1 or later.
+      - name: Use npm 12.2.0
+        run: npm install -g npm@12.2.0
+
+      # The package rides the release's version, and carries the launcher and
+      # the release key the binaries are built with: a package without the
+      # key can install nothing, so it is never published.
+      - name: Put the package together
+        env:
+          TAG: ${{ github.ref_name }}
+          KEY: ${{ secrets.AGENTRQD_RELEASE_PUBKEY }}
+        run: |
+          set -eu
+          if ! printf '%s' "${KEY}" | grep -qE '^[0-9a-f]{64}$'; then
+            echo "::error::AGENTRQD_RELEASE_PUBKEY must be the 64-hex-digit release public key."
+            exit 1
+          fi
+          cp -R ../launcher/src src
+          cp ../../LICENSE LICENSE
+          npm pkg set "version=${TAG#v}" "agentrq.releaseKey=${KEY}"
+
+      - name: Resolve release status
+        id: status
+        run: |
+          NAME="$(node -p "require('./package.json').name")"
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "spec=${NAME}@${VERSION}" >> "$GITHUB_OUTPUT"
+          if npm view "${NAME}@${VERSION}" version > /dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # What is about to be published, from the packed tarball rather than
+      # the work tree, installs this release's build into an empty cache and
+      # runs it. This release, not the latest: GitHub's latest/download can
+      # point at the previous one for a few minutes after a release.
+      - name: Verify the packed package installs and runs the client
+        if: steps.status.outputs.published == 'false'
+        env:
+          NAME: ${{ matrix.name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          npm pack --silent
+          mkdir -p "${RUNNER_TEMP}/verify" && tar -xzf ./*.tgz -C "${RUNNER_TEMP}/verify"
+          rm -f ./*.tgz
+          cat > "${RUNNER_TEMP}/verify.mjs" <<'EOF'
+          import { createRequire } from 'node:module'
+          const root = `${process.env.RUNNER_TEMP}/verify/package`
+          const { agentrq } = createRequire(`${root}/`)('./package.json')
+          const { main } = await import(`${root}/src/launcher.js`)
+          const manifest = `https://github.com/${process.env.GITHUB_REPOSITORY}/releases/download/${process.env.TAG}/${agentrq.binary}.json`
+          process.exitCode = await main({ name: agentrq.binary, argv: ['--version'], key: agentrq.releaseKey, manifest })
+          EOF
+          said="$(XDG_CACHE_HOME="${RUNNER_TEMP}/cache" node "${RUNNER_TEMP}/verify.mjs")"
+          [ "${said}" = "${TAG#v}" ] || { echo "::error::${NAME} says ${said}, not ${TAG#v}"; exit 1; }
+
+      # Authenticated by the OIDC token above when npm trusts this workflow;
+      # NPM_TOKEN, when set, is only for a package's first publish, before
+      # it has a trusted publisher to configure.
+      - name: Publish
+        if: steps.status.outputs.published == 'false'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public
+
+      - name: Summary
+        run: |
+          if [ "${{ steps.status.outputs.published }}" = "false" ]; then
+            echo "Published ${{ steps.status.outputs.spec }}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Skipped: ${{ steps.status.outputs.spec }} is already on npm." >> "$GITHUB_STEP_SUMMARY"
+          fi
