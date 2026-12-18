@@ -8,7 +8,6 @@
 
 mod files;
 mod knowledge;
-mod pano;
 mod tasks;
 mod team;
 mod tools;
@@ -24,7 +23,7 @@ pub fn all() -> Vec<&'static Command> {
         .iter()
         .chain(files::COMMANDS)
         .chain(knowledge::COMMANDS)
-        .chain(pano::COMMANDS)
+        .chain(agentrq_cli::pano::COMMANDS)
         .chain(tools::COMMANDS)
         .chain(team::COMMANDS)
         .collect()

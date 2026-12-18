@@ -255,18 +255,23 @@ pub fn only_call(server: &FakeServer) -> (String, Value) {
     calls.into_iter().next().unwrap_or_default()
 }
 
-/// A client of two commands, for this crate's own tests.
-pub static APP: App = App {
-    name: "test-cli",
-    title: "a client for the tests",
-    about: "Drives a server for the tests.",
-    examples: &["test-cli workspace"],
-    server: "test-server",
-    other_server: "other-server",
-    env: "TEST_CLI",
-    manifest_url: "https://m.test/latest.json",
-    commands: test_commands,
-};
+/// A client for the tests, `test-cli`, of `commands`.
+pub const fn app(commands: fn() -> Vec<&'static Command>) -> App {
+    App {
+        name: "test-cli",
+        title: "a client for the tests",
+        about: "Drives a server for the tests.",
+        examples: &["test-cli workspace"],
+        server: "test-server",
+        other_server: "other-server",
+        env: "TEST_CLI",
+        manifest_url: "https://m.test/latest.json",
+        commands,
+    }
+}
+
+/// A client of three commands, for this crate's own tests.
+pub static APP: App = app(test_commands);
 
 fn test_commands() -> Vec<&'static Command> {
     TEST_COMMANDS.iter().collect()
@@ -276,14 +281,14 @@ static TEST_COMMANDS: &[Command] = &[
     Command {
         path: &["workspace"],
         summary: "Show the workspace",
-        usage: "test-cli workspace",
+        usage: "workspace",
         options: &[],
         run: |ctx| ctx.action("workspace", "get", json!({})),
     },
     Command {
         path: &["memory", "load"],
         summary: "Read a memory",
-        usage: "test-cli memory load [name]",
+        usage: "memory load [name]",
         options: &[],
         run: |ctx| {
             let name = ctx.positional(0).map(str::to_owned);
@@ -295,7 +300,7 @@ static TEST_COMMANDS: &[Command] = &[
     Command {
         path: &["memory", "delete"],
         summary: "Delete a memory",
-        usage: "test-cli memory delete <name>",
+        usage: "memory delete <name>",
         options: &[],
         run: |ctx| {
             let name = ctx.required(0, "name")?;

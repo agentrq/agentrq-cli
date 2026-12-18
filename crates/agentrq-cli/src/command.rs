@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 use crate::args::{Opt, Parsed};
 use crate::error::{Error, Result};
-use crate::http::Transport;
+use crate::http::{Method, Request, Transport};
 use crate::mcp::{Client, ToolOutcome};
 
 /// Everything a command may use.
@@ -66,6 +66,26 @@ impl Ctx<'_> {
     pub fn text_option(&mut self, name: &str, what: &str) -> Result<Option<String>> {
         let value = self.args.value(name).map(str::to_owned);
         self.text(value.as_deref(), what)
+    }
+
+    /// Fetch a public link's bytes: an attachment's, a Pano file's.
+    pub fn download(&self, url: &str) -> Result<Vec<u8>> {
+        let response = self
+            .downloads
+            .send(&Request {
+                method: Method::Get,
+                url,
+                headers: &[],
+                body: None,
+            })
+            .map_err(|err| Error::usage(format!("cannot download {url}: {err}")))?;
+        if !response.is_success() {
+            return Err(Error::usage(format!(
+                "cannot download {url}: HTTP {}",
+                response.status
+            )));
+        }
+        Ok(response.body)
     }
 
     /// Call `action` of `tool`; a server from before action tools gets
@@ -128,7 +148,8 @@ pub struct Command {
     pub path: &'static [&'static str],
     /// One line for the lists.
     pub summary: &'static str,
-    /// How it is called.
+    /// How it is called, after the binary's name: `task get <taskId>`. Kept
+    /// without the name, so a command can serve every client that has it.
     pub usage: &'static str,
     /// Its own options, beside the global ones.
     pub options: &'static [Opt],

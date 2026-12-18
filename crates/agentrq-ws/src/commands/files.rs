@@ -10,12 +10,11 @@ use super::{Command, Ctx, Outcome, object};
 use crate::args::Opt;
 use crate::attachments::{decode_base64, resolve_output_path, write_file};
 use crate::error::{Error, Result};
-use crate::http::{Method, Request};
 
 pub(super) const COMMANDS: &[Command] = &[Command {
     path: &["attachment", "get"],
     summary: "Download an attachment to a file (no base64, ever)",
-    usage: "agentrq-ws attachment get <attachmentId> --task <taskId> [--out DIR|FILE]",
+    usage: "attachment get <attachmentId> --task <taskId> [--out DIR|FILE]",
     options: &[
         Opt::value("task", "The task holding the attachment (required)").short('t'),
         Opt::value(
@@ -54,7 +53,7 @@ fn attachment_get(ctx: &mut Ctx<'_>) -> Result<Outcome> {
         .and_then(Value::as_str)
         .filter(|url| !url.is_empty())
     {
-        Some(url) => download(ctx, url)?,
+        Some(url) => ctx.download(url)?,
         None => decode_base64(
             attachment
                 .get("data")
@@ -80,26 +79,6 @@ fn attachment_get(ctx: &mut Ctx<'_>) -> Result<Outcome> {
         text: shown,
         ..Outcome::default()
     })
-}
-
-/// Fetch a public link's bytes.
-pub(super) fn download(ctx: &Ctx<'_>, url: &str) -> Result<Vec<u8>> {
-    let response = ctx
-        .downloads
-        .send(&Request {
-            method: Method::Get,
-            url,
-            headers: &[],
-            body: None,
-        })
-        .map_err(|err| Error::usage(format!("cannot download {url}: {err}")))?;
-    if !response.is_success() {
-        return Err(Error::usage(format!(
-            "cannot download {url}: HTTP {}",
-            response.status
-        )));
-    }
-    Ok(response.body)
 }
 
 #[cfg(test)]

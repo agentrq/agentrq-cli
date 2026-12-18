@@ -15,6 +15,7 @@ pub mod error;
 pub mod help;
 pub mod http;
 pub mod mcp;
+pub mod pano;
 pub mod paths;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

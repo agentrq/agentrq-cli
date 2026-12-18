@@ -60,12 +60,17 @@ fn list<'a>(rows: impl Iterator<Item = (String, &'a str)> + Clone) -> String {
         .join("\n")
 }
 
+/// How `command` of `app` is called: `agentrq-ws task get <taskId>`.
+pub fn usage(app: &App, command: &Command) -> String {
+    format!("{} {}", app.name, command.usage)
+}
+
 /// Help for one command.
-pub fn command_help(command: &Command) -> String {
+pub fn command_help(app: &App, command: &Command) -> String {
     let mut lines = vec![
         command.summary.to_owned(),
         String::new(),
-        format!("Usage: {}", command.usage),
+        format!("Usage: {}", usage(app, command)),
     ];
     if !command.options.is_empty() {
         lines.extend([
@@ -181,7 +186,7 @@ mod tests {
     fn command_help_lists_its_options_then_the_global_ones() {
         let commands = (APP.commands)();
         let (command, _) = find(&commands, &strings(&["memory", "load"])).unwrap();
-        let help = command_help(command);
+        let help = command_help(&APP, command);
         assert!(help.starts_with("Read a memory\n\nUsage: test-cli memory load [name]\n"));
         assert!(!help.contains("\nOptions:"));
         assert!(help.contains(
@@ -192,7 +197,7 @@ mod tests {
             options: OWN,
             ..*command
         };
-        assert!(command_help(&own).contains("Options:\n  --out, -o <value>  Destination\n"));
+        assert!(command_help(&APP, &own).contains("Options:\n  --out, -o <value>  Destination\n"));
     }
 
     #[test]

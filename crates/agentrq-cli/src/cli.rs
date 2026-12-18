@@ -11,7 +11,7 @@ use crate::App;
 use crate::command::{self, Ctx, Outcome};
 use crate::config::{Lookup, resolve_server};
 use crate::error::Error;
-use crate::help::{command_help, group_help, main_help};
+use crate::help::{command_help, group_help, main_help, usage};
 use crate::http::Transport;
 use crate::mcp::Client;
 use crate::update;
@@ -130,9 +130,9 @@ fn dispatch(
     };
 
     let parsed = crate::args::parse(rest, &command.parsed_options())
-        .map_err(|err| Error::usage(format!("{err}\n\nUsage: {}", command.usage)))?;
+        .map_err(|err| Error::usage(format!("{err}\n\nUsage: {}", usage(app, command))))?;
     if parsed.flag("help") {
-        return print(io, &command_help(command));
+        return print(io, &command_help(app, command));
     }
     // A command's own --version (pano save's, memory save's) takes a value:
     // only the global one is a flag.
@@ -190,7 +190,7 @@ fn help(
         return print(io, &main_help(app));
     }
     if let Some((command, _)) = command::find(commands, target) {
-        return print(io, &command_help(command));
+        return print(io, &command_help(app, command));
     }
     if let Some(group) = command::find_group(commands, target) {
         return print(io, &group_help(app, &group));

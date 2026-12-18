@@ -2,15 +2,18 @@
 // This notice may not be modified or removed.
 
 //! The Pano: the account's shared markdown docs, and their files on disk.
+//!
+//! Both servers have the same `pano` tool, the workspace's writing as the
+//! workspace and the account's as its supervisor, so every client has these
+//! commands.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::files::download;
-use super::{Command, Ctx, Outcome, object, required_version, whole};
 use crate::args::Opt;
 use crate::attachments::{base_name, read_attachment, resolve_output_path, write_file};
+use crate::command::{Command, Ctx, Outcome, object, required_version, whole};
 use crate::error::{Error, Result};
 use crate::text::one_stdin;
 
@@ -22,11 +25,12 @@ pub const PANO_COLORS: &[&str] = &[
 const EDIT_VERSION: &str =
     "--version is required to change a doc: the version you read (pano read prints it)";
 
-pub(super) const COMMANDS: &[Command] = &[
+/// The `pano` commands.
+pub const COMMANDS: &[Command] = &[
     Command {
         path: &["pano", "save"],
         summary: "Create a Pano doc, or replace one; prints its id and version",
-        usage: "agentrq-ws pano save [id --version N] --title TEXT --markdown TEXT|@file|- [--file PATH]... [--ttl-days N] [--color NAME]",
+        usage: "pano save [id --version N] --title TEXT --markdown TEXT|@file|- [--file PATH]... [--ttl-days N] [--color NAME]",
         options: &[
             Opt::value(
                 "version",
@@ -58,7 +62,7 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         path: &["pano", "edit"],
         summary: "Change part of a Pano doc without sending it whole; prints its id and new version",
-        usage: "agentrq-ws pano edit <id> --version N [--ops JSON|@file|-] [--replace TEXT --with TEXT] [--append TEXT|@file|-]",
+        usage: "pano edit <id> --version N [--ops JSON|@file|-] [--replace TEXT --with TEXT] [--append TEXT|@file|-]",
         options: &[
             Opt::value(
                 "version",
@@ -84,7 +88,7 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         path: &["pano", "read"],
         summary: "Read a Pano doc, or download it with its files to a directory",
-        usage: "agentrq-ws pano read <id> [--comments] [--attachments] [--out DIR]",
+        usage: "pano read <id> [--comments] [--attachments] [--out DIR]",
         options: &[
             Opt::flag("comments", "Include the doc's comments").short('c'),
             Opt::flag("attachments", "Include the doc's attachments").short('a'),
@@ -99,7 +103,7 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         path: &["pano", "comment"],
         summary: "Comment on a Pano doc",
-        usage: "agentrq-ws pano comment <id> <text|@file|->",
+        usage: "pano comment <id> <text|@file|->",
         options: &[],
         run: |ctx| {
             let id = ctx.required(0, "id")?;
@@ -111,7 +115,7 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         path: &["pano", "attach"],
         summary: "Attach files to a Pano doc; they need no link",
-        usage: "agentrq-ws pano attach <id> --file PATH...",
+        usage: "pano attach <id> --file PATH...",
         options: &[Opt::value("file", "A file to attach (repeatable)").many()],
         run: |ctx| {
             let id = ctx.required(0, "id")?;
@@ -122,14 +126,14 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         path: &["pano", "delete"],
         summary: "Delete a Pano doc",
-        usage: "agentrq-ws pano delete <id>",
+        usage: "pano delete <id>",
         options: &[],
         run: |ctx| pano(ctx, "delete", json!({ "id": ctx.required(0, "id")? })),
     },
     Command {
         path: &["pano", "help"],
         summary: "Show the pano tool's actions, or one action's payload",
-        usage: "agentrq-ws pano help [action]",
+        usage: "pano help [action]",
         options: &[],
         run: |ctx| ctx.action_help("pano"),
     },
@@ -326,7 +330,7 @@ fn download_doc(ctx: &Ctx<'_>, doc: &Value, out: &str) -> Result<Outcome> {
         ) else {
             continue;
         };
-        paths.push(write(&into.join(name), &download(ctx, url)?)?);
+        paths.push(write(&into.join(name), &ctx.download(url)?)?);
     }
     if let Some(comments) = doc.get("comments") {
         let pretty = serde_json::to_string_pretty(comments).unwrap_or_default();
@@ -354,9 +358,41 @@ fn write(path: &Path, content: &[u8]) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::*;
-    use agentrq_cli::testing::FakeServer;
+    use crate::App;
+    use crate::testing::{FakeDownloads, FakeServer, app, only_call};
     use serde_json::{Value, json};
+    use std::path::Path;
+
+    static PANO: App = app(|| super::COMMANDS.iter().collect());
+
+    fn fake() -> FakeServer {
+        FakeServer::with_action_tools(&["pano"])
+    }
+
+    #[test]
+    fn every_client_has_the_same_pano_commands() {
+        let built_now = app(|| super::COMMANDS.iter().collect());
+        assert_eq!((built_now.commands)().len(), super::COMMANDS.len());
+        assert!(
+            super::COMMANDS
+                .iter()
+                .all(|command| command.path[0] == "pano" && command.usage.starts_with("pano "))
+        );
+    }
+
+    fn run(server: &FakeServer, argv: &[&str]) -> crate::error::Result<crate::command::Outcome> {
+        crate::testing::run(&PANO, server, argv)
+    }
+
+    fn run_with(
+        server: &FakeServer,
+        downloads: &FakeDownloads,
+        cwd: &Path,
+        stdin: &str,
+        argv: &[&str],
+    ) -> crate::error::Result<crate::command::Outcome> {
+        crate::testing::run_with(&PANO, server, downloads, cwd, stdin, argv)
+    }
 
     fn answer(server: &FakeServer, doc: &Value) {
         let text = if doc.is_string() {
@@ -644,7 +680,7 @@ mod tests {
             "missing required argument <text>"
         );
 
-        let old = legacy_server();
+        let old = FakeServer::default();
         run(&old, &["pano", "delete", "d9"]).unwrap();
         assert_eq!(
             only_call(&old),

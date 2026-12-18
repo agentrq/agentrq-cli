@@ -10,7 +10,7 @@
 
 pub mod commands;
 
-pub(crate) use agentrq_cli::{args, attachments, error, http, mcp, text};
+pub(crate) use agentrq_cli::{args, attachments, error, mcp, text};
 
 use agentrq_cli::App;
 
@@ -65,9 +65,7 @@ mod tests {
         assert_eq!(unique.len(), names.len(), "{names:?}");
         for command in all {
             assert!(
-                command
-                    .usage
-                    .starts_with(&format!("agentrq-ws {}", command.name())),
+                command.usage.starts_with(&command.name()),
                 "{}",
                 command.usage
             );
@@ -93,7 +91,7 @@ mod tests {
     fn helps_with_a_command_a_family_and_everything() {
         let all = commands::all();
         let (command, _) = find(&all, &strings(&["attachment", "get"])).unwrap();
-        let help = command_help(command);
+        let help = command_help(&APP, command);
         assert!(help.starts_with(
             "Download an attachment to a file (no base64, ever)\n\nUsage: agentrq-ws attachment get"
         ));
