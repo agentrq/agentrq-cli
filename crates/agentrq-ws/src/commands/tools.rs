@@ -1,18 +1,16 @@
 // Copyright 2026 Contextual, Inc. https://agentrq.com
 // This notice may not be modified or removed.
 
-//! Events, questions to the human, shared websites' tools, and the server's
-//! tools themselves.
+//! Events, questions to the human, and shared websites' tools.
 
 use serde_json::{Map, Value, json};
 
 use super::tasks::read_ui;
-use super::{Command, Ctx, Outcome, object, read_args, whole_flag, with_paging};
+use super::{Command, Ctx, Outcome, read_args, whole_flag, with_paging};
 use crate::args::Opt;
 use crate::error::{Error, Result};
 use crate::text::one_stdin;
-
-const ARGS: Opt = Opt::value("args", "Tool arguments as JSON (@file or - for stdin)").short('a');
+use agentrq_cli::tools::ARGS;
 
 pub(super) const COMMANDS: &[Command] = &[
     Command {
@@ -96,37 +94,6 @@ pub(super) const COMMANDS: &[Command] = &[
             ARGS,
         ],
         run: call_site_tool,
-    },
-    Command {
-        path: &["tools", "help"],
-        summary: "The server's help: every tool, one tool's actions, or one action's payload with an example",
-        usage: "tools help [tool|tool.action]",
-        options: &[],
-        run: |ctx| {
-            ctx.client
-                .call_tool("help", object(json!({ "action": ctx.positional(0) })))
-                .map(Outcome::from)
-        },
-    },
-    Command {
-        path: &["tools"],
-        summary: "List the tools this workspace server offers",
-        usage: "tools",
-        options: &[],
-        run: list_tools,
-    },
-    Command {
-        path: &["call"],
-        summary: "Call any workspace tool directly with JSON arguments",
-        usage: "call <tool> [--args '{\"k\":\"v\"}'|@file|-]",
-        options: &[ARGS],
-        // An escape hatch, so a tool added to the server tomorrow is reachable
-        // today without waiting for this client to grow a verb for it.
-        run: |ctx| {
-            let name = ctx.required(0, "tool")?;
-            let args = read_args(ctx)?;
-            ctx.client.call_tool(&name, args).map(Outcome::from)
-        },
     },
 ];
 
@@ -249,28 +216,6 @@ fn call_site_tool(ctx: &mut Ctx<'_>) -> Result<Outcome> {
     let args = read_args(ctx)?;
     let payload = json!({ "taskId": task, "site": site, "tool": tool, "arguments": args });
     ctx.act("siteTools", "call", payload, "callSiteTool")
-}
-
-fn list_tools(ctx: &mut Ctx<'_>) -> Result<Outcome> {
-    let tools = ctx.client.list_tools()?;
-    let text = tools
-        .iter()
-        .map(|tool| {
-            let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
-            let summary = tool
-                .get("description")
-                .and_then(Value::as_str)
-                .and_then(|description| description.split('\n').next())
-                .unwrap_or_default();
-            format!("{name}\n  {summary}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    Ok(Outcome {
-        text,
-        data: Some(Value::Array(tools)),
-        ..Outcome::default()
-    })
 }
 
 #[cfg(test)]
@@ -480,49 +425,5 @@ mod tests {
             run(&server, &["site-tool", "s"]).unwrap_err().to_string(),
             "missing required argument <tool>"
         );
-    }
-
-    #[test]
-    fn tools_lists_and_explains_and_call_reaches_any_tool() {
-        let server = fake();
-        let listed = run(&server, &["tools"]).unwrap();
-        assert!(
-            listed
-                .text
-                .starts_with("task\n  The task tool.\nmemory\n  The memory tool."),
-            "{}",
-            listed.text
-        );
-        assert_eq!(listed.data.unwrap().as_array().map(Vec::len), Some(8));
-        run(&server, &["tools", "help", "task.reply"]).unwrap();
-        run(&server, &["tools", "help"]).unwrap();
-        run(
-            &server,
-            &[
-                "call",
-                "workspace",
-                "--args",
-                r#"{"action": "get", "x": null}"#,
-            ],
-        )
-        .unwrap();
-        run(&server, &["call", "workspace", "--args", "  "]).unwrap();
-        let calls = server.calls();
-        assert_eq!(calls[0], ("help".into(), json!({"action": "task.reply"})));
-        assert_eq!(calls[1], ("help".into(), json!({})));
-        assert_eq!(calls[2], ("workspace".into(), json!({"action": "get"})));
-        assert_eq!(calls[3], ("workspace".into(), json!({})));
-        let err = |argv: &[&str]| run(&server, argv).unwrap_err().to_string();
-        assert_eq!(err(&["call"]), "missing required argument <tool>");
-        assert_eq!(
-            err(&["call", "x", "--args", "[1]"]),
-            "--args must be a JSON object"
-        );
-        assert!(err(&["call", "x", "--args", "{"]).starts_with("--args is not valid JSON: "));
-        let bare = agentrq_cli::testing::FakeServer {
-            tools: json!([{"name": "x"}]),
-            ..agentrq_cli::testing::FakeServer::default()
-        };
-        assert_eq!(run(&bare, &["tools"]).unwrap().text, "x\n  ");
     }
 }

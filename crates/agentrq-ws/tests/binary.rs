@@ -207,7 +207,7 @@ fn a_server_it_cannot_reach_is_one_line_with_the_token_hidden() {
     let stderr = text(&out.stderr);
     assert!(
         stderr.starts_with(
-            "agentrq-ws: cannot reach the workspace server at http://127.0.0.1:9/mcp?token=REDACTED"
+            "agentrq-ws: cannot reach the server at http://127.0.0.1:9/mcp?token=REDACTED"
         ),
         "{stderr}"
     );

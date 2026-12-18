@@ -4,11 +4,10 @@
 //! Downloading a task's attachment to disk: the path is printed, the base64
 //! never is.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::{Command, Ctx, Outcome, object};
+use super::{Command, Ctx, Outcome, object, save_attachment};
 use crate::args::Opt;
-use crate::attachments::{decode_base64, resolve_output_path, write_file};
 use crate::error::{Error, Result};
 
 pub(super) const COMMANDS: &[Command] = &[Command {
@@ -40,45 +39,7 @@ fn attachment_get(ctx: &mut Ctx<'_>) -> Result<Outcome> {
         payload.clone(),
         Some(("getAttachment", payload)),
     )?;
-    let attachment: Value = serde_json::from_str(&answer.text).map_err(|_| {
-        Error::usage(format!(
-            "unexpected answer for attachment {attachment_id}: {}",
-            answer.text
-        ))
-    })?;
-    // A link is the default; an attachment saved before links answers with
-    // its content as base64. The file arrives either way.
-    let content = match attachment
-        .get("url")
-        .and_then(Value::as_str)
-        .filter(|url| !url.is_empty())
-    {
-        Some(url) => ctx.download(url)?,
-        None => decode_base64(
-            attachment
-                .get("data")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        ),
-    };
-    if content.is_empty() {
-        return Err(Error::usage(format!(
-            "attachment {attachment_id} is empty or was not found on task {task_id}"
-        )));
-    }
-    let name = attachment
-        .get("filename")
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(&attachment_id);
-    let path = resolve_output_path(name, ctx.value("out"), ctx.cwd, ctx.temp);
-    let bytes = write_file(&path, &content)?;
-    let shown = path.display().to_string();
-    Ok(Outcome {
-        data: Some(json!({ "path": shown, "bytes": bytes })),
-        text: shown,
-        ..Outcome::default()
-    })
+    save_attachment(ctx, &answer.text, &attachment_id, &task_id)
 }
 
 #[cfg(test)]

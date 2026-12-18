@@ -117,7 +117,7 @@ impl<'a> Client<'a> {
                 })
                 .map_err(|err| {
                     Error::server(
-                        &format!("cannot reach the workspace server at {}: {err}", self.url),
+                        &format!("cannot reach the server at {}: {err}", self.url),
                         None,
                     )
                 })?;
@@ -145,7 +145,7 @@ impl<'a> Client<'a> {
                 format!(": {}", truncate(body, 300))
             };
             return Err(Error::server(
-                &format!("workspace server returned HTTP {}{detail}", response.status),
+                &format!("server returned HTTP {}{detail}", response.status),
                 Some(response.status),
             ));
         }
@@ -556,18 +556,18 @@ mod tests {
         assert_eq!(
             client.call_tool("x", Map::new()).unwrap_err(),
             Error::Server {
-                message: "workspace server returned HTTP 500: boom ?token=REDACTED".into(),
+                message: "server returned HTTP 500: boom ?token=REDACTED".into(),
                 status: Some(500)
             }
         );
         assert_eq!(
             client.call_tool("x", Map::new()).unwrap_err().to_string(),
-            "workspace server returned HTTP 503"
+            "server returned HTTP 503"
         );
         assert_eq!(
             client.call_tool("x", Map::new()).unwrap_err().to_string(),
             // As agentrq-ws does, the value runs to whitespace, so the colon goes.
-            "cannot reach the workspace server at https://ws.test/mcp/workspace?token=REDACTED connection refused"
+            "cannot reach the server at https://ws.test/mcp/workspace?token=REDACTED connection refused"
         );
     }
 
@@ -670,7 +670,7 @@ mod tests {
         let client = Client::new("https://x", Vec::new(), &broken, &drop, "test-cli", "1");
         assert_eq!(
             client.call_tool("x", Map::new()).unwrap_err().to_string(),
-            "workspace server returned HTTP 500"
+            "server returned HTTP 500"
         );
     }
 
@@ -698,7 +698,7 @@ mod tests {
         let client = Client::new("https://x", Vec::new(), &server, &sleep, "test-cli", "1");
         assert_eq!(
             client.call_tool("x", Map::new()).unwrap_err().to_string(),
-            "workspace server returned HTTP 429"
+            "server returned HTTP 429"
         );
     }
 

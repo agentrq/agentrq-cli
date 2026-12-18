@@ -20,6 +20,7 @@ pub mod paths;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
+pub mod tools;
 pub mod update;
 pub mod version;
 

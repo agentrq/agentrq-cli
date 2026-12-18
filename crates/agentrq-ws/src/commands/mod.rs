@@ -13,8 +13,8 @@ mod team;
 mod tools;
 
 pub(crate) use agentrq_cli::command::{
-    Command, Ctx, Outcome, json_option, object, read_args, required_version, whole, whole_flag,
-    with_paging,
+    Command, Ctx, Outcome, json_option, object, read_args, required_version, save_attachment,
+    whole, whole_flag, with_paging,
 };
 
 /// Every command, in the order the help lists them.
@@ -25,6 +25,7 @@ pub fn all() -> Vec<&'static Command> {
         .chain(knowledge::COMMANDS)
         .chain(agentrq_cli::pano::COMMANDS)
         .chain(tools::COMMANDS)
+        .chain(agentrq_cli::tools::COMMANDS)
         .chain(team::COMMANDS)
         .collect()
 }

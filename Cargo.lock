@@ -25,6 +25,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentrq-core"
+version = "0.0.0"
+dependencies = [
+ "agentrq-cli",
+ "serde_json",
+ "tempfile",
+ "tiny_http",
+]
+
+[[package]]
 name = "agentrq-ws"
 version = "0.0.0"
 dependencies = [

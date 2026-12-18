@@ -8,9 +8,10 @@
 use std::io::Read;
 use std::path::Path;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::args::{Opt, Parsed};
+use crate::attachments::{decode_base64, resolve_output_path, write_file};
 use crate::error::{Error, Result};
 use crate::http::{Method, Request, Transport};
 use crate::mcp::{Client, ToolOutcome};
@@ -227,6 +228,56 @@ pub fn find_group(commands: &[&'static Command], argv: &[String]) -> Option<Grou
         })
         .collect();
     (!members.is_empty()).then_some(Group { segments, members })
+}
+
+/// Write the attachment a `getAttachment` answered with, `text`, to a file,
+/// and answer with its path: from its link, or from its content as base64 when
+/// it was saved before links. `--out` names a directory or a file; without it
+/// the file goes to the temp directory under its own name.
+pub fn save_attachment(
+    ctx: &Ctx<'_>,
+    text: &str,
+    attachment_id: &str,
+    task_id: &str,
+) -> Result<Outcome> {
+    let attachment: Value = serde_json::from_str(text).map_err(|_| {
+        Error::usage(format!(
+            "unexpected answer for attachment {attachment_id}: {text}"
+        ))
+    })?;
+    // A link is the default; an attachment saved before links answers with
+    // its content as base64. The file arrives either way.
+    let content = match attachment
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+    {
+        Some(url) => ctx.download(url)?,
+        None => decode_base64(
+            attachment
+                .get("data")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ),
+    };
+    if content.is_empty() {
+        return Err(Error::usage(format!(
+            "attachment {attachment_id} is empty or was not found on task {task_id}"
+        )));
+    }
+    let name = attachment
+        .get("filename")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(attachment_id);
+    let path = resolve_output_path(name, ctx.value("out"), ctx.cwd, ctx.temp);
+    let bytes = write_file(&path, &content)?;
+    let shown = path.display().to_string();
+    Ok(Outcome {
+        data: Some(json!({ "path": shown, "bytes": bytes })),
+        text: shown,
+        ..Outcome::default()
+    })
 }
 
 /// A JSON object from a `json!` literal; anything else is an empty object.

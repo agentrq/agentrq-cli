@@ -141,7 +141,7 @@ fn batch_within(
                 .decode(&attachment.data)
                 .map_or(0, |bytes| bytes.len());
             return Err(Error::usage(format!(
-                "cannot attach {}: {} is {} once base64-encoded, over the workspace server's {} request limit; \
+                "cannot attach {}: {} is {} once base64-encoded, over the server's {} request limit; \
                  compress it (gzip) or split it",
                 attachment.filename,
                 mib(raw),
