@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use super::{Command, Ctx, Outcome, object, whole_flag};
 use crate::args::Opt;
-use crate::attachments::{Attachment, batch_attachments, json_len, read_attachment};
+use crate::attachments::{
+    ATTACH, Attachment, attach_all, json_len, read_attachments, reply_in_groups,
+};
 use crate::error::{Error, Result};
 use crate::text::one_stdin;
 
@@ -23,7 +25,6 @@ pub const TASK_STATUSES: &[&str] = &[
 ];
 
 const CONVERSATION: Opt = Opt::flag("conversation", "Include the task's chat history").short('c');
-const ATTACH: Opt = Opt::value("attach", "File to attach (repeatable)").many();
 
 pub(super) const COMMANDS: &[Command] = &[
     Command {
@@ -121,19 +122,6 @@ fn task_get(ctx: &mut Ctx<'_>) -> Result<Outcome> {
     ctx.act("task", "get", payload, "getTask")
 }
 
-/// Every `--attach`, read from disk.
-pub(super) fn attachments(ctx: &Ctx<'_>) -> Result<Option<Vec<Attachment>>> {
-    let paths = ctx.args.values("attach");
-    if paths.is_empty() {
-        return Ok(None);
-    }
-    paths
-        .iter()
-        .map(|path| read_attachment(path))
-        .collect::<Result<_>>()
-        .map(Some)
-}
-
 fn task_create(ctx: &mut Ctx<'_>) -> Result<Outcome> {
     let title = ctx.required(0, "title")?;
     let body = ctx
@@ -149,17 +137,8 @@ fn task_create(ctx: &mut Ctx<'_>) -> Result<Outcome> {
         // a literal false would override that with an opinion never expressed.
         "clearContext": ctx.args.flag("clear-context").then_some(true),
     }));
-    if let Some(attachments) = attachments(ctx)? {
-        let others = json_len(&crate::mcp::prune(payload.clone()));
-        if batch_attachments(attachments.clone(), others)?.len() > 1 {
-            return Err(Error::usage(
-                "the attachments do not fit one request together: attach fewer here and send the rest with reply",
-            ));
-        }
-        payload.insert(
-            "attachments".to_owned(),
-            serde_json::to_value(attachments).unwrap_or_default(),
-        );
+    if let Some(attachments) = read_attachments(ctx.args.values("attach"))? {
+        attach_all(&mut payload, "attachments", attachments)?;
     }
     ctx.act("task", "create", Value::Object(payload), "createTask")
 }
@@ -219,7 +198,7 @@ fn reply(ctx: &mut Ctx<'_>) -> Result<Outcome> {
             )
             .map(Outcome::from)
     };
-    let Some(attachments) = attachments(ctx)? else {
+    let Some(attachments) = read_attachments(ctx.args.values("attach"))? else {
         return send(&text, None);
     };
     // Files too large to share one request go one reply per group: the text
@@ -227,32 +206,9 @@ fn reply(ctx: &mut Ctx<'_>) -> Result<Outcome> {
     let reserved = json_len(&crate::mcp::prune(object(
         json!({ "text": text, "ui": ui }),
     )));
-    let batches = batch_attachments(attachments, reserved)?;
-    // A card names its files, so they must arrive in the same reply.
-    if ui.is_some() && batches.len() > 1 {
-        return Err(Error::usage(
-            "the attachments do not fit one request together, and a card needs its files in its own reply: attach fewer",
-        ));
-    }
-    let count = batches.len();
-    let mut outcomes = Vec::with_capacity(count);
-    for (i, group) in batches.iter().enumerate() {
-        let body = if i == 0 {
-            text.clone()
-        } else {
-            let names: Vec<&str> = group.iter().map(|a| a.filename.as_str()).collect();
-            format!("Attachments {}/{count}: {}", i + 1, names.join(", "))
-        };
-        outcomes.push(send(&body, Some(group))?);
-    }
-    // Every reply's answer, and the last one's result for --json.
-    let text = outcomes
-        .iter()
-        .map(|o| o.text.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let last = outcomes.pop().unwrap_or_default();
-    Ok(Outcome { text, ..last })
+    reply_in_groups(&text, attachments, reserved, ui.is_some(), |text, group| {
+        send(text, Some(group))
+    })
 }
 
 #[cfg(test)]
