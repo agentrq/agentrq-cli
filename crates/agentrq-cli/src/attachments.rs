@@ -10,8 +10,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde::Serialize;
+use serde_json::{Map, Value};
 
+use crate::args::Opt;
+use crate::command::Outcome;
 use crate::error::{Error, Result};
+
+/// `--attach`: how a command that uploads takes its files.
+pub const ATTACH: Opt = Opt::value("attach", "File to attach (repeatable)").many();
 
 /// Extension → media type: what actually gets attached to a task. Anything
 /// else travels as `application/octet-stream`, which is correct, just
@@ -95,6 +101,77 @@ pub fn read_attachment(path: &str) -> Result<Attachment> {
         data: STANDARD.encode(bytes),
         filename,
     })
+}
+
+/// Every `--attach` path, read from disk; `None` when none was given.
+pub fn read_attachments(paths: &[String]) -> Result<Option<Vec<Attachment>>> {
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    paths
+        .iter()
+        .map(|path| read_attachment(path))
+        .collect::<Result<_>>()
+        .map(Some)
+}
+
+/// Put `attachments` in `payload` under `key`. What a command creates arrives
+/// in one request, so files that need two are refused.
+pub fn attach_all(
+    payload: &mut Map<String, Value>,
+    key: &str,
+    attachments: Vec<Attachment>,
+) -> Result<()> {
+    let others = json_len(&crate::mcp::prune(payload.clone()));
+    if batch_attachments(attachments.clone(), others)?.len() > 1 {
+        return Err(Error::usage(
+            "the attachments do not fit one request together: attach fewer here and send the rest with reply",
+        ));
+    }
+    payload.insert(
+        key.to_owned(),
+        serde_json::to_value(attachments).unwrap_or_default(),
+    );
+    Ok(())
+}
+
+/// Send a reply's `text` with `attachments` through `send`, in as many
+/// replies as it takes beside `reserved` bytes of the rest of it: the text
+/// with the first group, the rest labelled by their position. A `card` names
+/// its files, so they must arrive in its own reply: a split is refused.
+///
+/// Answers with every reply's text, and the last one's result for `--json`.
+pub fn reply_in_groups(
+    text: &str,
+    attachments: Vec<Attachment>,
+    reserved: usize,
+    card: bool,
+    mut send: impl FnMut(&str, &[Attachment]) -> Result<Outcome>,
+) -> Result<Outcome> {
+    let batches = batch_attachments(attachments, reserved)?;
+    if card && batches.len() > 1 {
+        return Err(Error::usage(
+            "the attachments do not fit one request together, and a card needs its files in its own reply: attach fewer",
+        ));
+    }
+    let count = batches.len();
+    let mut outcomes = Vec::with_capacity(count);
+    for (i, group) in batches.iter().enumerate() {
+        let body = if i == 0 {
+            text.to_owned()
+        } else {
+            let names: Vec<&str> = group.iter().map(|a| a.filename.as_str()).collect();
+            format!("Attachments {}/{count}: {}", i + 1, names.join(", "))
+        };
+        outcomes.push(send(&body, group)?);
+    }
+    let text = outcomes
+        .iter()
+        .map(|o| o.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let last = outcomes.pop().unwrap_or_default();
+    Ok(Outcome { text, ..last })
 }
 
 /// The workspace server refuses a request body over 4 MiB, with HTTP 413.

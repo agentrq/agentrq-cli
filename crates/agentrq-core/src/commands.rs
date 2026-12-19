@@ -12,6 +12,9 @@
 //! would. `--payload` carries any field no option names.
 
 use agentrq_cli::args::Opt;
+use agentrq_cli::attachments::{
+    ATTACH, Attachment, attach_all, json_len, read_attachments, reply_in_groups,
+};
 use agentrq_cli::command::{Command, Ctx, Outcome, save_attachment, whole};
 use agentrq_cli::error::{Error, Result};
 use serde_json::{Map, Number, Value, json};
@@ -33,6 +36,12 @@ pub enum Kind {
     Bool,
     /// JSON, inline, `@path` or `-`.
     Json,
+    /// Files to attach, repeatable: each path read from disk, and all of them
+    /// in the one request.
+    Files,
+    /// Files to attach to a reply, repeatable: those that do not fit one
+    /// request go in a reply each, the text with the first.
+    ReplyFiles,
 }
 
 /// A positional argument: the payload field it fills, and how.
@@ -51,6 +60,7 @@ const PAYLOAD: Opt = Opt::value(
 const fn option(flag: &'static str, kind: Kind, description: &'static str) -> Opt {
     match kind {
         Kind::Flag => Opt::flag(flag, description),
+        Kind::Files | Kind::ReplyFiles => Opt::value(flag, description).many(),
         _ => Opt::value(flag, description),
     }
 }
@@ -209,7 +219,7 @@ const TASK: &[Command] = &[
     action!(
         "task"."create" => ["task", "create"],
         "Create a task in a workspace",
-        "task create <workspaceId> <title> [--body TEXT] [--assignee agent|human] [--cron-schedule CRON] [--parent-id ID] [--allow-all-commands] [--verbose]",
+        "task create <workspaceId> <title> [--body TEXT] [--assignee agent|human] [--cron-schedule CRON] [--parent-id ID] [--allow-all-commands] [--attach PATH]... [--verbose]",
         args: [("workspaceId", Text), ("title", Text)],
         options: [
             ("body", "body", Prose, "What is to be done (@file or -)"),
@@ -217,6 +227,7 @@ const TASK: &[Command] = &[
             ("cron-schedule", "cronSchedule", Text, "A 5-field cron schedule, at most hourly"),
             ("parent-id", "parentId", Text, "The task this one belongs under"),
             ("allow-all-commands", "allowAllCommands", Flag, "Let its agent run every command without asking"),
+            ("attach", "attachments", Files, ATTACH.description),
             ("verbose", "verbose", Flag, VERBOSE),
         ],
     ),
@@ -256,10 +267,13 @@ const TASK: &[Command] = &[
     ),
     action!(
         "task"."reply" => ["reply"],
-        "Post a message on a task",
-        "reply <workspaceId> <taskId> <text> [--verbose]",
+        "Post a message on a task, optionally with files attached",
+        "reply <workspaceId> <taskId> <text> [--attach PATH]... [--verbose]",
         args: [("workspaceId", Text), ("taskId", Text), ("text", Prose)],
-        options: [("verbose", "verbose", Flag, VERBOSE)],
+        options: [
+            ("attach", "attachments", ReplyFiles, ATTACH.description),
+            ("verbose", "verbose", Flag, VERBOSE),
+        ],
     ),
     action!(
         "task"."followUp" => ["task", "follow-up"],
@@ -663,17 +677,53 @@ fn send(
             payload.insert((*key).to_owned(), read(ctx, &raw, key, *kind)?);
         }
     }
+    let mut files = None;
     for (flag, key, kind) in fields {
         if *kind == Kind::Flag {
             if ctx.args.flag(flag) {
                 payload.insert((*key).to_owned(), Value::Bool(true));
             }
+        } else if matches!(kind, Kind::Files | Kind::ReplyFiles) {
+            files = read_attachments(ctx.args.values(flag))?.map(|found| (*key, *kind, found));
         } else if let Some(raw) = ctx.value(flag).map(str::to_owned) {
             let name = format!("--{flag}");
             payload.insert((*key).to_owned(), read(ctx, &raw, &name, *kind)?);
         }
     }
-    ctx.action(tool, action, Value::Object(payload))
+    match files {
+        None => ctx.action(tool, action, Value::Object(payload)),
+        Some((key, Kind::ReplyFiles, found)) => reply(ctx, tool, action, &payload, key, found),
+        Some((key, _, found)) => {
+            attach_all(&mut payload, key, found)?;
+            ctx.action(tool, action, Value::Object(payload))
+        }
+    }
+}
+
+/// A reply with files: in as many replies as they take, as agentrq-ws sends
+/// them.
+fn reply(
+    ctx: &Ctx<'_>,
+    tool: &str,
+    action: &str,
+    payload: &Map<String, Value>,
+    key: &str,
+    files: Vec<Attachment>,
+) -> Result<Outcome> {
+    let text = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let reserved = json_len(payload);
+    reply_in_groups(text, files, reserved, false, |text, group| {
+        let mut payload = payload.clone();
+        payload.insert("text".to_owned(), Value::from(text));
+        payload.insert(
+            key.to_owned(),
+            serde_json::to_value(group).unwrap_or_default(),
+        );
+        ctx.action(tool, action, Value::Object(payload))
+    })
 }
 
 /// An option the command cannot do without.
@@ -699,7 +749,8 @@ fn more_payload(ctx: &mut Ctx<'_>) -> Result<Map<String, Value>> {
 fn read(ctx: &mut Ctx<'_>, raw: &str, name: &str, kind: Kind) -> Result<Value> {
     let flag = name.trim_start_matches('-');
     Ok(match kind {
-        Kind::Text | Kind::Flag => Value::from(raw),
+        // A flag or files never get here: `send` reads them itself.
+        Kind::Text | Kind::Flag | Kind::Files | Kind::ReplyFiles => Value::from(raw),
         Kind::Prose => Value::from(ctx.text(Some(raw), name)?.unwrap_or_default()),
         Kind::Whole => Value::from(whole(raw, flag, 0)?),
         Kind::Number => raw
@@ -1188,8 +1239,12 @@ mod tests {
             Kind::Number,
             Kind::Bool,
             Kind::Json,
+            Kind::Files,
+            Kind::ReplyFiles,
         ] {
             assert_eq!(option("x", kind, "").kind, Takes::Value, "{kind:?}");
+            let many = matches!(kind, Kind::Files | Kind::ReplyFiles);
+            assert_eq!(option("x", kind, "").multiple, many, "{kind:?}");
         }
     }
 
@@ -1232,6 +1287,130 @@ mod tests {
             );
         }
         assert_eq!(server.calls().len(), 0);
+    }
+
+    fn files(dir: &Path, names: &[(&str, usize)]) -> Vec<String> {
+        names
+            .iter()
+            .map(|(name, size)| {
+                let path = dir.join(name);
+                std::fs::write(&path, vec![b'x'; *size]).unwrap();
+                path.display().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn task_create_attaches_files_in_its_one_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("a.png");
+        std::fs::write(&png, [1, 2, 3]).unwrap();
+        let png = png.display().to_string();
+        let server = fake();
+        run(
+            &server,
+            &[
+                "task",
+                "create",
+                "0ws",
+                "Review",
+                "--attach",
+                &png,
+                "--verbose",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            only_call(&server).1,
+            json!({"action": "create", "payload": {"workspaceId": "0ws", "title": "Review", "verbose": true,
+                   "attachments": [{"id": "upload-a.png", "filename": "a.png", "mimeType": "image/png", "data": "AQID"}]}})
+        );
+
+        let big = files(dir.path(), &[("a.bin", 2 << 20), ("b.bin", 2 << 20)]);
+        let server = fake();
+        let err = |argv: &[&str]| run(&server, argv).unwrap_err().to_string();
+        assert_eq!(
+            err(&[
+                "task", "create", "0ws", "T", "--attach", &big[0], "--attach", &big[1]
+            ]),
+            "the attachments do not fit one request together: attach fewer here and send the rest with reply"
+        );
+        assert_eq!(
+            err(&["task", "create", "0ws", "T", "--attach", "/no/file"]),
+            "cannot attach /no/file: no such file"
+        );
+        assert_eq!(server.calls().len(), 0);
+    }
+
+    #[test]
+    fn reply_attaches_files_a_reply_per_group_that_fits() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = files(dir.path(), &[("run.log", 2)]);
+        let server = fake();
+        run(
+            &server,
+            &["reply", "0ws", "0t", "Logs", "--attach", &small[0]],
+        )
+        .unwrap();
+        assert_eq!(
+            only_call(&server).1,
+            json!({"action": "reply", "payload": {"workspaceId": "0ws", "taskId": "0t", "text": "Logs",
+                   "attachments": [{"id": "upload-run.log", "filename": "run.log", "mimeType": "text/plain", "data": "eHg="}]}})
+        );
+
+        let big = files(
+            dir.path(),
+            &[("a.bin", 2 << 20), ("b.bin", 2 << 20), ("c.bin", 2 << 20)],
+        );
+        let server = fake();
+        server.reply_json(200, &json!({"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": "one"}]}}));
+        server.reply_json(200, &json!({"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": "two"}]}}));
+        let outcome = run(
+            &server,
+            &[
+                "reply",
+                "0ws",
+                "0t",
+                "Logs",
+                "--attach",
+                &big[0],
+                "--attach",
+                &big[1],
+                "--attach",
+                &big[2],
+                "--verbose",
+            ],
+        )
+        .unwrap();
+        assert_eq!(outcome.text, "one\ntwo\nok");
+        let sent: Vec<_> = server
+            .calls()
+            .into_iter()
+            .map(|(_, call)| {
+                let payload = &call["payload"];
+                let names: Vec<_> = payload["attachments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|a| a["filename"].clone())
+                    .collect();
+                json!([
+                    payload["workspaceId"],
+                    payload["taskId"],
+                    payload["text"],
+                    names,
+                    payload["verbose"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                json!(["0ws", "0t", "Logs", ["a.bin"], true]),
+                json!(["0ws", "0t", "Attachments 2/3: b.bin", ["b.bin"], true]),
+                json!(["0ws", "0t", "Attachments 3/3: c.bin", ["c.bin"], true]),
+            ]
+        );
     }
 
     #[test]
