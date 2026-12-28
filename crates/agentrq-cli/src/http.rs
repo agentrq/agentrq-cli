@@ -17,6 +17,14 @@ const LOOKUP_WAITS: [Duration; 5] = [
     Duration::from_secs(8),
 ];
 
+/// The most retrying a lookup may take, the lookups included: with no DNS
+/// server answering, each takes seconds.
+const LOOKUP_PATIENCE: Duration = Duration::from_secs(20);
+
+/// The most ending a session may take. It is best effort, and a finished
+/// command's output waits for it.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// An HTTP method this client sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -81,6 +89,7 @@ pub trait Transport {
 struct Retrying<R> {
     inner: R,
     sleep: fn(Duration),
+    now: fn() -> Instant,
 }
 
 impl<R: Resolver> Resolver for Retrying<R> {
@@ -90,26 +99,31 @@ impl<R: Resolver> Resolver for Retrying<R> {
         config: &ureq::config::Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let started = Instant::now();
+        let started = (self.now)();
+        let limit = LOOKUP_PATIENCE.min(*timeout.after);
         let mut waits = LOOKUP_WAITS.into_iter();
         let mut next = timeout;
+        let mut last = None;
         loop {
             let failed = match self.inner.resolve(uri, config, next) {
                 Err(err @ (ureq::Error::Io(_) | ureq::Error::HostNotFound)) => err,
+                // A retry that ran out of time: the first failure says why.
+                Err(err @ ureq::Error::Timeout(_)) => return Err(last.unwrap_or(err)),
                 other => return other,
             };
             let Some(wait) = waits.next() else {
                 return Err(failed);
             };
+            let spent = (self.now)().saturating_duration_since(started);
+            if spent.saturating_add(wait) >= limit {
+                return Err(failed);
+            }
             // A call with a deadline is never held past it.
             if !timeout.after.is_not_happening() {
-                let left = timeout.after.saturating_sub(started.elapsed());
-                if wait >= left {
-                    return Err(failed);
-                }
-                next.after = left.saturating_sub(wait).into();
+                next.after = timeout.after.saturating_sub(spent + wait).into();
             }
             (self.sleep)(wait);
+            last = Some(failed);
         }
     }
 }
@@ -158,6 +172,7 @@ impl Ureq {
         let resolver = Retrying {
             inner: DefaultResolver::default(),
             sleep: std::thread::sleep,
+            now: Instant::now,
         };
         let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), resolver);
         Self {
@@ -182,7 +197,15 @@ impl Transport for Ureq {
         }
         let sent = match request.body {
             Some(body) => builder.body(body.to_vec()).map(|req| self.agent.run(req)),
-            None => builder.body(()).map(|req| self.agent.run(req)),
+            None => builder.body(()).map(|req| {
+                if request.method == Method::Delete {
+                    let req = self.agent.configure_request(req);
+                    self.agent
+                        .run(req.timeout_per_call(Some(CLOSE_TIMEOUT)).build())
+                } else {
+                    self.agent.run(req)
+                }
+            }),
         };
         let mut response = sent
             .map_err(|err| err.to_string())?
@@ -210,17 +233,29 @@ impl Transport for Ureq {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use super::*;
 
     thread_local! {
         /// The waits a lookup asked for, instead of sleeping them.
         static SLEPT: RefCell<Vec<Duration>> = const { RefCell::new(Vec::new()) };
+        /// The time the waits and lookups of a test have taken.
+        static PASSED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        static START: Instant = Instant::now();
+    }
+
+    fn pass(time: Duration) {
+        PASSED.set(PASSED.get() + time);
     }
 
     fn record(wait: Duration) {
         SLEPT.with_borrow_mut(|slept| slept.push(wait));
+        pass(wait);
+    }
+
+    fn clock() -> Instant {
+        START.with(|start| *start + PASSED.get())
     }
 
     /// A lookup that fails `failures` times, then resolves.
@@ -228,8 +263,12 @@ mod tests {
     struct Flaky {
         failures: usize,
         tries: std::sync::atomic::AtomicUsize,
+        /// How long each lookup takes.
+        takes: Duration,
         not_found: bool,
         refused: bool,
+        /// From which try on a lookup runs out of time.
+        stuck_from: Option<usize>,
         seen: std::sync::Mutex<Vec<NextTimeout>>,
     }
 
@@ -240,10 +279,13 @@ mod tests {
             _: &ureq::config::Config,
             timeout: NextTimeout,
         ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+            pass(self.takes);
             self.seen.lock().unwrap().push(timeout);
             let tried = self.tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.refused {
                 Err(ureq::Error::BadUri("no".into()))
+            } else if self.stuck_from.is_some_and(|from| tried >= from) {
+                Err(ureq::Error::Timeout(ureq::Timeout::Global))
             } else if tried >= self.failures {
                 Ok(self.empty())
             } else if self.not_found {
@@ -254,16 +296,26 @@ mod tests {
         }
     }
 
-    /// Looks `inner` up with `timeout` left, returning what came back, the
+    /// A lookup that always fails.
+    fn broken() -> Flaky {
+        Flaky {
+            failures: usize::MAX,
+            ..Flaky::default()
+        }
+    }
+
+    /// Looks `inner` up with `after` left, returning what came back, the
     /// timeouts the lookups were given and the waits between them.
     fn look_up(
         inner: Flaky,
         after: Option<Duration>,
     ) -> (Result<(), String>, Vec<NextTimeout>, Vec<Duration>) {
         SLEPT.with_borrow_mut(Vec::clear);
+        PASSED.set(Duration::ZERO);
         let resolver = Retrying {
             inner,
             sleep: record,
+            now: clock,
         };
         let timeout = NextTimeout {
             after: after.map_or(NextTimeout::default().after, Into::into),
@@ -299,14 +351,22 @@ mod tests {
 
     #[test]
     fn a_name_that_never_resolves_fails_after_every_wait() {
-        let inner = Flaky {
-            failures: usize::MAX,
-            ..Flaky::default()
-        };
-        let (found, seen, slept) = look_up(inner, None);
+        let (found, seen, slept) = look_up(broken(), None);
         assert_eq!(found, Err("io: try again".to_owned()));
         assert_eq!(seen.len(), LOOKUP_WAITS.len() + 1);
         assert_eq!(slept, LOOKUP_WAITS);
+    }
+
+    #[test]
+    fn slow_failures_are_retried_less() {
+        let inner = Flaky {
+            takes: Duration::from_secs(10),
+            ..broken()
+        };
+        let (found, seen, slept) = look_up(inner, None);
+        assert_eq!(found, Err("io: try again".to_owned()));
+        assert_eq!(seen.len(), 2);
+        assert_eq!(slept, LOOKUP_WAITS[..1]);
     }
 
     #[test]
@@ -322,20 +382,28 @@ mod tests {
     }
 
     #[test]
+    fn a_retry_that_runs_out_of_time_says_why_the_name_failed() {
+        for (stuck_from, says) in [(0, "timeout: global"), (1, "io: try again")] {
+            let inner = Flaky {
+                stuck_from: Some(stuck_from),
+                ..broken()
+            };
+            let (found, seen, _) = look_up(inner, None);
+            assert_eq!(found, Err(says.to_owned()));
+            assert_eq!(seen.len(), stuck_from + 1);
+        }
+    }
+
+    #[test]
     fn a_lookup_is_never_held_past_the_deadline() {
-        let inner = Flaky {
-            failures: usize::MAX,
-            ..Flaky::default()
-        };
-        let deadline = Duration::from_millis(1400);
-        let (found, seen, slept) = look_up(inner, Some(deadline));
+        let deadline = Duration::from_millis(1600);
+        let (found, seen, slept) = look_up(broken(), Some(deadline));
         assert_eq!(found, Err("io: try again".to_owned()));
         // Half a second and a second fit; two more do not.
         assert_eq!(slept, LOOKUP_WAITS[..2]);
         // Each new lookup is given only what is left.
-        assert_eq!(*seen[0].after, deadline);
-        assert!(*seen[1].after <= deadline.saturating_sub(LOOKUP_WAITS[0]));
-        assert!(*seen[2].after <= deadline.saturating_sub(LOOKUP_WAITS[1]));
+        let given: Vec<Duration> = seen.iter().map(|timeout| *timeout.after).collect();
+        assert_eq!(given, [1600, 1100, 100].map(Duration::from_millis));
     }
 
     #[test]
@@ -349,16 +417,39 @@ mod tests {
             },
         );
         let started = Instant::now();
-        let err = transport
+        let sent = transport.send(&Request {
+            method: Method::Get,
+            url: "http://agentrq.invalid/",
+            headers: &[],
+            body: None,
+        });
+        // With a proxy set, the proxy looks the name up, not this client.
+        let proxied = ureq::Proxy::try_from_env().is_some();
+        assert!(proxied || (sent.is_err() && started.elapsed() >= LOOKUP_WAITS[0]));
+    }
+
+    #[test]
+    fn ending_a_session_does_not_wait_for_a_silent_server() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", server.server_addr());
+        // The request is held, unanswered, until the client has given up.
+        let (given_up, wait) = std::sync::mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            let _ = wait.recv();
+            drop(request);
+        });
+        let err = Ureq::new("t", Settings::SERVER)
             .send(&Request {
-                method: Method::Get,
-                url: "http://agentrq.invalid/",
+                method: Method::Delete,
+                url: &url,
                 headers: &[],
                 body: None,
             })
             .unwrap_err();
-        assert_ne!(err, "");
-        assert!(started.elapsed() >= LOOKUP_WAITS[0]);
+        assert!(err.starts_with("timeout"), "{err}");
+        drop(given_up);
+        handle.join().unwrap();
     }
 
     #[test]
