@@ -531,6 +531,34 @@ mod tests {
     }
 
     #[test]
+    fn reads_what_the_server_takes_of_files_however_it_is_spoken_to() {
+        let said = json!({"experimental": {"agentrq/attachmentLimits": {"fileBytes": 7, "requestBytes": 9}}});
+        for (capabilities, want) in [
+            (
+                said,
+                Limits {
+                    file: 7,
+                    request: 9,
+                },
+            ),
+            (json!({}), Limits::UNSAID),
+            (
+                json!({"experimental": {"agentrq/attachmentLimits": {"fileBytes": "many"}}}),
+                Limits::UNSAID,
+            ),
+        ] {
+            let server = FakeServer {
+                capabilities,
+                ..FakeServer::default()
+            };
+            let mut client = client(&server);
+            assert_eq!(client.attachment_limits().unwrap(), want);
+            client.protocol = Protocol::Stateless;
+            assert_eq!(client.attachment_limits().unwrap(), want);
+        }
+    }
+
+    #[test]
     fn a_stateless_client_sends_each_request_alone() {
         let server = FakeServer::with_action_tools(&["task"]);
         let client = Client::new(

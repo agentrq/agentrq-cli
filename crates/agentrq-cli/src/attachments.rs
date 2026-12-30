@@ -433,12 +433,6 @@ mod tests {
             "{err}"
         );
         assert!(err.ends_with("compress it (gzip) or split it"), "{err}");
-        assert_eq!(
-            batch_attachments(vec![attachment("a", 4)], 0, || panic!("asked"))
-                .unwrap()
-                .len(),
-            1
-        );
         let undecodable = Attachment {
             data: "!".repeat(1000),
             ..attachment("x", 0)
@@ -449,17 +443,23 @@ mod tests {
     #[test]
     fn asks_what_the_server_takes_only_for_more_than_every_one_does() {
         let mib = 1 << 20;
+        let asked = std::cell::Cell::new(0);
         let ours = || {
+            asked.set(asked.get() + 1);
             Ok(Limits {
                 file: 4 * mib,
                 request: 6 * mib,
             })
         };
+        let small = vec![attachment("a", 4)];
+        assert_eq!(batch_attachments(small, 0, ours).unwrap().len(), 1);
+        assert_eq!(asked.get(), 0);
         // One of 3.75 MiB, 5 MiB as base64, and two that need two requests.
         let one = vec![attachment("one", 5 * mib)];
         let two = vec![attachment("a", 3 * mib), attachment("b", 2 * mib)];
         assert_eq!(batch_attachments(one.clone(), 0, ours).unwrap().len(), 1);
         assert_eq!(batch_attachments(two.clone(), 0, ours).unwrap().len(), 1);
+        assert_eq!(asked.get(), 2);
         let unsaid = || Ok(Limits::UNSAID);
         assert_eq!(batch_attachments(two, 0, unsaid).unwrap().len(), 2);
         let err = batch_attachments(one, 0, unsaid).unwrap_err().to_string();
