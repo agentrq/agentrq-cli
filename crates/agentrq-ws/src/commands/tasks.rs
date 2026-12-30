@@ -154,7 +154,9 @@ fn task_create(ctx: &mut Ctx<'_>) -> Result<Outcome> {
         "clearContext": ctx.args.flag("clear-context").then_some(true),
     }));
     if let Some(attachments) = read_attachments(ctx.args.values("attach"))? {
-        attach_all(&mut payload, "attachments", attachments)?;
+        attach_all(&mut payload, "attachments", attachments, || {
+            ctx.client.attachment_limits()
+        })?;
     }
     ctx.act("task", "create", Value::Object(payload), "createTask")
 }
@@ -240,7 +242,9 @@ fn reply(ctx: &mut Ctx<'_>) -> Result<Outcome> {
     let reserved = json_len(&crate::mcp::prune(object(
         json!({ "text": text, "ui": ui }),
     )));
-    reply_in_groups(&text, attachments, reserved, ui.is_some(), |text, group| {
+    let limits = || ctx.client.attachment_limits();
+    let card = ui.is_some();
+    reply_in_groups(&text, attachments, reserved, card, limits, |text, group| {
         send(text, Some(group))
     })
 }
@@ -562,6 +566,18 @@ mod tests {
             err.to_string(),
             "the attachments do not fit one request together, and a card needs its files in its own reply: attach fewer"
         );
+    }
+
+    #[test]
+    fn files_share_a_request_as_large_as_the_server_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = big_files(dir.path(), &["a.bin", "b.bin"]);
+        let mut server = FakeServer::with_action_tools(&["task"]);
+        server.capabilities = json!({"experimental": {"agentrq/attachmentLimits": {"fileBytes": 16 << 20, "requestBytes": 23 << 20}}});
+        let attach = ["--attach", &files[0], "--attach", &files[1]];
+        run(&server, &[&["task", "create", "T"], &attach[..]].concat()).unwrap();
+        run(&server, &[&["reply", "t1", "Logs"], &attach[..]].concat()).unwrap();
+        assert_eq!(server.calls().len(), 2);
     }
 
     #[test]

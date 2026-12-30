@@ -713,7 +713,7 @@ fn send(
         None => ctx.action(tool, action, Value::Object(payload)),
         Some((key, Kind::ReplyFiles, found)) => reply(ctx, tool, action, &payload, key, found),
         Some((key, _, found)) => {
-            attach_all(&mut payload, key, found)?;
+            attach_all(&mut payload, key, found, || ctx.client.attachment_limits())?;
             ctx.action(tool, action, Value::Object(payload))
         }
     }
@@ -734,7 +734,8 @@ fn reply(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let reserved = json_len(payload);
-    reply_in_groups(text, files, reserved, false, |text, group| {
+    let limits = || ctx.client.attachment_limits();
+    reply_in_groups(text, files, reserved, false, limits, |text, group| {
         let mut payload = payload.clone();
         payload.insert("text".to_owned(), Value::from(text));
         payload.insert(
@@ -1383,6 +1384,29 @@ mod tests {
             "cannot attach /no/file: no such file"
         );
         assert_eq!(server.calls().len(), 0);
+    }
+
+    #[test]
+    fn a_file_may_be_as_large_as_the_server_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = files(dir.path(), &[("a.bin", 5 << 20)]);
+        let mut server = fake();
+        server.capabilities = json!({"experimental": {"agentrq/attachmentLimits": {"fileBytes": 6 << 20, "requestBytes": 9 << 20}}});
+        run(
+            &server,
+            &["task", "create", "0ws", "T", "--attach", &big[0]],
+        )
+        .unwrap();
+        run(&server, &["reply", "0ws", "0t", "Hi", "--attach", &big[0]]).unwrap();
+        assert_eq!(
+            server.methods(),
+            [
+                "server/discover",
+                "tools/call",
+                "server/discover",
+                "tools/call"
+            ]
+        );
     }
 
     #[test]

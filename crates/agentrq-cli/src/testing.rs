@@ -40,7 +40,7 @@ impl Seen {
     }
 }
 
-/// Answers `initialize` and `tools/list` itself, and every other request
+/// Answers `initialize`, `server/discover` and `tools/list` itself, and every other request
 /// from `replies` in order, or with `default_result`.
 pub struct FakeServer {
     /// Every request, in order.
@@ -49,6 +49,8 @@ pub struct FakeServer {
     pub replies: RefCell<VecDeque<std::result::Result<Response, String>>>,
     /// What `tools/list` answers.
     pub tools: Value,
+    /// The capabilities it announces.
+    pub capabilities: Value,
     /// The result once `replies` runs out.
     pub default_result: Value,
 }
@@ -59,6 +61,7 @@ impl Default for FakeServer {
             seen: RefCell::new(Vec::new()),
             replies: RefCell::new(VecDeque::new()),
             tools: json!([]),
+            capabilities: json!({}),
             default_result: json!({"content": [{"type": "text", "text": "ok"}]}),
         }
     }
@@ -148,7 +151,7 @@ impl Transport for FakeServer {
             Some("initialize") => {
                 let mut response = json_response(
                     200,
-                    &json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18"}}),
+                    &json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-06-18", "capabilities": self.capabilities}}),
                 );
                 response
                     .headers
@@ -160,6 +163,12 @@ impl Transport for FakeServer {
                     status: 202,
                     ..Response::default()
                 });
+            }
+            Some("server/discover") => {
+                return Ok(json_response(
+                    200,
+                    &json!({"jsonrpc": "2.0", "id": id, "result": {"capabilities": self.capabilities}}),
+                ));
             }
             Some("tools/list") => {
                 return Ok(json_response(

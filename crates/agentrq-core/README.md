@@ -65,10 +65,11 @@ A command's arguments and options fill in the action's payload. Use
 it. Any long text can be given as `@file`, or as `-` to read it from stdin.
 
 `task create` and `reply` take `--attach PATH`, repeatable, as agentrq-ws's do:
-the filename, media type and base64 are worked out for you. The server takes at
-most 4 MiB per request, and base64 adds a third, so a file over about 3 MiB is
-refused before anything is sent: gzip it first. A reply's files that fit only
-on their own go one `reply` each; a new task's must fit its one request.
+the filename, media type and base64 are worked out for you. A file may be as
+large as the server says, 4 MB unless its admin set otherwise; a larger one is
+refused before anything is sent: gzip it first. A server from before that
+setting takes files up to about 3 MB. A reply's files that fit only on their own
+go one `reply` each; a new task's must fit its one request.
 
 ```bash
 agentrq-core reply 0ZzhYQG2qtl 0kTsk7hQx2M "Build is green — log attached" --attach ./run.log

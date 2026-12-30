@@ -121,9 +121,10 @@ pub fn attach_all(
     payload: &mut Map<String, Value>,
     key: &str,
     attachments: Vec<Attachment>,
+    limits: impl FnOnce() -> Result<Limits>,
 ) -> Result<()> {
     let others = json_len(&crate::mcp::prune(payload.clone()));
-    if batch_attachments(attachments.clone(), others)?.len() > 1 {
+    if batch_attachments(attachments.clone(), others, limits)?.len() > 1 {
         return Err(Error::usage(
             "the attachments do not fit one request together: attach fewer here and send the rest with reply",
         ));
@@ -146,9 +147,10 @@ pub fn reply_in_groups(
     attachments: Vec<Attachment>,
     reserved: usize,
     card: bool,
+    limits: impl FnOnce() -> Result<Limits>,
     mut send: impl FnMut(&str, &[Attachment]) -> Result<Outcome>,
 ) -> Result<Outcome> {
-    let batches = batch_attachments(attachments, reserved)?;
+    let batches = batch_attachments(attachments, reserved, limits)?;
     if card && batches.len() > 1 {
         return Err(Error::usage(
             "the attachments do not fit one request together, and a card needs its files in its own reply: attach fewer",
@@ -174,8 +176,23 @@ pub fn reply_in_groups(
     Ok(Outcome { text, ..last })
 }
 
-/// The workspace server refuses a request body over 4 MiB, with HTTP 413.
-pub const MAX_REQUEST_BYTES: usize = 4 << 20;
+/// What a server takes of files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most one file may be, before base64.
+    pub file: usize,
+    /// The most a request may be, base64 included.
+    pub request: usize,
+}
+
+impl Limits {
+    /// A server that announces none: it refuses a request body over 4 MiB,
+    /// with HTTP 413, whatever is in it. Every server takes that much.
+    pub const UNSAID: Self = Self {
+        file: usize::MAX,
+        request: 4 << 20,
+    };
+}
 
 /// Room kept for the JSON-RPC envelope, the tool's name and the ids.
 const ENVELOPE_BYTES: usize = 16 << 10;
@@ -191,39 +208,55 @@ pub fn json_len(value: &impl Serialize) -> usize {
 }
 
 /// Split attachments into groups that each fit one request beside
-/// `reserved` bytes of other payload, in order.
+/// `reserved` bytes of other payload, in order. The server is asked for its
+/// `limits` only when they do not fit the one request every server takes.
 ///
-/// Base64 grows a file by a third, so a file over about 3 MiB fits no request:
-/// it is refused here, by name, rather than sent to come back a bare 413.
+/// A file that fits no request is refused here, by name, before any is sent.
 pub fn batch_attachments(
     attachments: Vec<Attachment>,
     reserved: usize,
+    limits: impl FnOnce() -> Result<Limits>,
 ) -> Result<Vec<Vec<Attachment>>> {
-    batch_within(attachments, reserved, MAX_REQUEST_BYTES)
+    match batch_within(attachments.clone(), reserved, Limits::UNSAID) {
+        Ok(batches) if batches.len() < 2 => Ok(batches),
+        _ => batch_within(attachments, reserved, limits()?),
+    }
+}
+
+/// How many bytes of a file `data` is the base64 of.
+fn decoded_len(data: &str) -> usize {
+    data.trim_end_matches('=').len() * 3 / 4
 }
 
 fn batch_within(
     attachments: Vec<Attachment>,
     reserved: usize,
-    limit: usize,
+    limits: Limits,
 ) -> Result<Vec<Vec<Attachment>>> {
-    let room = limit.saturating_sub(ENVELOPE_BYTES + reserved);
+    let room = limits.request.saturating_sub(ENVELOPE_BYTES + reserved);
     let mut batches = Vec::new();
     let mut current: Vec<Attachment> = Vec::new();
     let mut used = 0;
     for attachment in attachments {
+        let raw = decoded_len(&attachment.data);
+        if raw > limits.file {
+            return Err(Error::usage(format!(
+                "cannot attach {}: it is {}, over the server's {} limit for a file; \
+                 compress it (gzip) or split it",
+                attachment.filename,
+                mib(raw),
+                mib(limits.file)
+            )));
+        }
         let size = json_len(&attachment);
         if size > room {
-            let raw = STANDARD
-                .decode(&attachment.data)
-                .map_or(0, |bytes| bytes.len());
             return Err(Error::usage(format!(
                 "cannot attach {}: {} is {} once base64-encoded, over the server's {} request limit; \
                  compress it (gzip) or split it",
                 attachment.filename,
                 mib(raw),
                 mib(size),
-                mib(limit)
+                mib(limits.request)
             )));
         }
         if !current.is_empty() && used + size > room {
@@ -369,7 +402,10 @@ mod tests {
 
     #[test]
     fn batches_by_size_in_order_and_refuses_what_never_fits() {
-        let limit = ENVELOPE_BYTES + 400;
+        let limit = Limits {
+            request: ENVELOPE_BYTES + 400,
+            ..Limits::UNSAID
+        };
         let batches = batch_within(
             vec![
                 attachment("a", 100),
@@ -397,17 +433,55 @@ mod tests {
             "{err}"
         );
         assert!(err.ends_with("compress it (gzip) or split it"), "{err}");
-        assert_eq!(
-            batch_attachments(vec![attachment("a", 4)], 0)
-                .unwrap()
-                .len(),
-            1
-        );
         let undecodable = Attachment {
             data: "!".repeat(1000),
             ..attachment("x", 0)
         };
         assert!(batch_within(vec![undecodable], 0, limit).is_err());
+    }
+
+    #[test]
+    fn asks_what_the_server_takes_only_for_more_than_every_one_does() {
+        let mib = 1 << 20;
+        let asked = std::cell::Cell::new(0);
+        let ours = || {
+            asked.set(asked.get() + 1);
+            Ok(Limits {
+                file: 4 * mib,
+                request: 6 * mib,
+            })
+        };
+        let small = vec![attachment("a", 4)];
+        assert_eq!(batch_attachments(small, 0, ours).unwrap().len(), 1);
+        assert_eq!(asked.get(), 0);
+        // One of 3.75 MiB, 5 MiB as base64, and two that need two requests.
+        let one = vec![attachment("one", 5 * mib)];
+        let two = vec![attachment("a", 3 * mib), attachment("b", 2 * mib)];
+        assert_eq!(batch_attachments(one.clone(), 0, ours).unwrap().len(), 1);
+        assert_eq!(batch_attachments(two.clone(), 0, ours).unwrap().len(), 1);
+        assert_eq!(asked.get(), 2);
+        let unsaid = || Ok(Limits::UNSAID);
+        assert_eq!(batch_attachments(two, 0, unsaid).unwrap().len(), 2);
+        let err = batch_attachments(one, 0, unsaid).unwrap_err().to_string();
+        assert!(
+            err.contains("over the server's 4.0 MiB request limit"),
+            "{err}"
+        );
+
+        let large = vec![attachment("a", 100), attachment("big.bin", 8 * mib)];
+        assert_eq!(
+            batch_attachments(large.clone(), 0, ours)
+                .unwrap_err()
+                .to_string(),
+            "cannot attach big.bin: it is 6.0 MiB, over the server's 4.0 MiB limit for a file; \
+             compress it (gzip) or split it"
+        );
+        let away = || Err(Error::usage("away"));
+        assert_eq!(
+            batch_attachments(large, 0, away).unwrap_err().to_string(),
+            "away"
+        );
+        assert_eq!(["", "aA==", "aGk=", "aGkh"].map(decoded_len), [0, 1, 2, 3]);
     }
 
     #[test]
