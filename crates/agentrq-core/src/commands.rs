@@ -36,6 +36,8 @@ pub enum Kind {
     Bool,
     /// JSON, inline, `@path` or `-`.
     Json,
+    /// Strings, repeatable, sent as a list.
+    Texts,
     /// Files to attach, repeatable: each path read from disk, and all of them
     /// in the one request.
     Files,
@@ -60,7 +62,7 @@ const PAYLOAD: Opt = Opt::value(
 const fn option(flag: &'static str, kind: Kind, description: &'static str) -> Opt {
     match kind {
         Kind::Flag => Opt::flag(flag, description),
-        Kind::Files | Kind::ReplyFiles => Opt::value(flag, description).many(),
+        Kind::Texts | Kind::Files | Kind::ReplyFiles => Opt::value(flag, description).many(),
         _ => Opt::value(flag, description),
     }
 }
@@ -219,13 +221,14 @@ const TASK: &[Command] = &[
     action!(
         "task"."create" => ["task", "create"],
         "Create a task in a workspace",
-        "task create <workspaceId> <title> [--body TEXT] [--assignee agent|human] [--cron-schedule CRON] [--parent-id ID] [--allow-all-commands] [--attach PATH]... [--verbose]",
+        "task create <workspaceId> <title> [--body TEXT] [--assignee agent|human] [--cron-schedule CRON] [--parent-id ID] [--blocker-task ID]... [--allow-all-commands] [--attach PATH]... [--verbose]",
         args: [("workspaceId", Text), ("title", Text)],
         options: [
             ("body", "body", Prose, "What is to be done (@file or -)"),
             ("assignee", "assignee", Text, "agent or human"),
             ("cron-schedule", "cronSchedule", Text, "A 5-field cron schedule, at most hourly"),
             ("parent-id", "parentId", Text, "The task this one belongs under"),
+            ("blocker-task", "blockerTaskIds", Texts, "A task it waits for, in any workspace: no agent is given it until that one is completed (repeatable)"),
             ("allow-all-commands", "allowAllCommands", Flag, "Let its agent run every command without asking"),
             ("attach", "attachments", Files, ATTACH.description),
             ("verbose", "verbose", Flag, VERBOSE),
@@ -326,6 +329,17 @@ const TASK: &[Command] = &[
         "task body <workspaceId> <taskId> <body> [--verbose]",
         args: [("workspaceId", Text), ("taskId", Text), ("body", Prose)],
         options: [("verbose", "verbose", Flag, VERBOSE)],
+    ),
+    action!(
+        "task"."updateBlockerTaskIds" => ["task", "blockers"],
+        "Change which tasks a not-started task waits for",
+        "task blockers <workspaceId> <taskId> [--add ID]... [--remove ID]... [--verbose]",
+        args: [("workspaceId", Text), ("taskId", Text)],
+        options: [
+            ("add", "addTaskIds", Texts, "A task it must wait for, in any workspace (repeatable)"),
+            ("remove", "removeTaskIds", Texts, "A task it no longer waits for (repeatable)"),
+            ("verbose", "verbose", Flag, VERBOSE),
+        ],
     ),
     action!(
         "task"."updateSchedule" => ["task", "schedule"],
@@ -683,6 +697,11 @@ fn send(
             if ctx.args.flag(flag) {
                 payload.insert((*key).to_owned(), Value::Bool(true));
             }
+        } else if *kind == Kind::Texts {
+            let values = ctx.args.values(flag);
+            if !values.is_empty() {
+                payload.insert((*key).to_owned(), json!(values));
+            }
         } else if matches!(kind, Kind::Files | Kind::ReplyFiles) {
             files = read_attachments(ctx.args.values(flag))?.map(|found| (*key, *kind, found));
         } else if let Some(raw) = ctx.value(flag).map(str::to_owned) {
@@ -749,8 +768,8 @@ fn more_payload(ctx: &mut Ctx<'_>) -> Result<Map<String, Value>> {
 fn read(ctx: &mut Ctx<'_>, raw: &str, name: &str, kind: Kind) -> Result<Value> {
     let flag = name.trim_start_matches('-');
     Ok(match kind {
-        // A flag or files never get here: `send` reads them itself.
-        Kind::Text | Kind::Flag | Kind::Files | Kind::ReplyFiles => Value::from(raw),
+        // A flag, a list or files never get here: `send` reads them itself.
+        Kind::Text | Kind::Texts | Kind::Flag | Kind::Files | Kind::ReplyFiles => Value::from(raw),
         Kind::Prose => Value::from(ctx.text(Some(raw), name)?.unwrap_or_default()),
         Kind::Whole => Value::from(whole(raw, flag, 0)?),
         Kind::Number => raw
@@ -852,6 +871,7 @@ mod tests {
         ("task assignee", "task.updateAssignee"),
         ("task allow-all", "task.updateAllowAll"),
         ("task body", "task.updateBody"),
+        ("task blockers", "task.updateBlockerTaskIds"),
         ("task schedule", "task.updateSchedule"),
         ("task delete", "task.delete"),
         ("attachment get", "task.getAttachment"),
@@ -963,6 +983,7 @@ mod tests {
                     "updateAssignee",
                     "updateAllowAll",
                     "updateBody",
+                    "updateBlockerTaskIds",
                     "updateSchedule",
                     "delete",
                     "getAttachment",
@@ -1239,13 +1260,35 @@ mod tests {
             Kind::Number,
             Kind::Bool,
             Kind::Json,
+            Kind::Texts,
             Kind::Files,
             Kind::ReplyFiles,
         ] {
             assert_eq!(option("x", kind, "").kind, Takes::Value, "{kind:?}");
-            let many = matches!(kind, Kind::Files | Kind::ReplyFiles);
+            let many = matches!(kind, Kind::Texts | Kind::Files | Kind::ReplyFiles);
             assert_eq!(option("x", kind, "").multiple, many, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_repeatable_id_is_sent_as_a_list_and_only_when_given() {
+        let server = fake();
+        for line in [
+            "task blockers 0ws 0t --add a --add b --remove c",
+            "task blockers 0ws 0t --remove c",
+            "task create 0ws T --blocker-task a --blocker-task b",
+        ] {
+            run(&server, &line.split(' ').collect::<Vec<_>>()).unwrap();
+        }
+        let sent: Vec<_> = server.calls().into_iter().map(|(_, args)| args).collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"action": "updateBlockerTaskIds", "payload": {"workspaceId": "0ws", "taskId": "0t", "addTaskIds": ["a", "b"], "removeTaskIds": ["c"]}}),
+                json!({"action": "updateBlockerTaskIds", "payload": {"workspaceId": "0ws", "taskId": "0t", "removeTaskIds": ["c"]}}),
+                json!({"action": "create", "payload": {"workspaceId": "0ws", "title": "T", "blockerTaskIds": ["a", "b"]}}),
+            ]
+        );
     }
 
     #[test]

@@ -55,7 +55,7 @@ headers.
 Every action of the account's server is a command. They are named the way
 agentrq-ws names its own:
 - a singular noun, with the action in kebab-case;
-- `task status` and `task body` for the updates of a task's fields;
+- `task status`, `task body` and `task blockers` for the updates of a task's fields;
 - `reply` on its own;
 - `attachment get`;
 - `load` for reading a memory or a skill.
@@ -85,7 +85,7 @@ agentrq-core reply 0ZzhYQG2qtl 0kTsk7hQx2M "Build is green — log attached" --a
 | `workspace merge-fork <workspaceId>` | `workspace.mergeFork` |
 | `task list <workspaceId>` | `task.list` |
 | `task list-all` | `task.listAll` |
-| `task create <workspaceId> <title>` | `task.create`, files with `--attach` |
+| `task create <workspaceId> <title>` | `task.create`, files with `--attach`, the tasks it waits for with `--blocker-task` |
 | `task get <workspaceId> <taskId>` | `task.get` |
 | `task messages <workspaceId> <taskId>` | `task.messages` |
 | `task changes <since>` | `task.changes` |
@@ -94,6 +94,7 @@ agentrq-core reply 0ZzhYQG2qtl 0kTsk7hQx2M "Build is green — log attached" --a
 | `task respond <workspaceId> <taskId> <action>` | `task.respond` |
 | `task status <workspaceId> <taskId> <status>` | `task.updateStatus` |
 | `task body <workspaceId> <taskId> <body>` | `task.updateBody` |
+| `task blockers <workspaceId> <taskId>` | `task.updateBlockerTaskIds`, with `--add` and `--remove`, each repeatable |
 | `task assignee <workspaceId> <taskId> <agent\|human>` | `task.updateAssignee` |
 | `task allow-all <workspaceId> <taskId> <on\|off>` | `task.updateAllowAll` |
 | `task schedule <workspaceId> <taskId>` | `task.updateSchedule` |

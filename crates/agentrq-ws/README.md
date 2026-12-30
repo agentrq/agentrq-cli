@@ -56,9 +56,10 @@ right away. The time of the last check is kept in the user's cache directory
 | `workspace` | Show the workspace title and mission |
 | `task get <taskId>` | Fetch a task, with `--conversation` for its history |
 | `task next` | Take the next not-started task — **this dequeues the queue** |
-| `task create <title>` | Create a task, with `--clear-context` to send `/clear` to the agent first |
+| `task create <title>` | Create a task, with `--clear-context` to send `/clear` to the agent first, and `--blocker-task ID`, repeatable, for a task it waits for |
 | `task status <taskId> <status>` | Set a task's status |
 | `task body <taskId> <text>` | Replace a task's body, its description: only while the task is not started |
+| `task blockers <taskId> [--add ID]… [--remove ID]…` | Change which tasks a not started task waits for: no agent is given it until they are completed |
 | `task help [action]` | The server's help for its `task` tool: every action, or one action's payload |
 | `reply <taskId> <text>` | Send a message to a task; `--ui @card.json` adds an A2UI v1.0 card, the text its fallback |
 | `attachment get <id> --task <taskId>` | Download an attachment to a file |

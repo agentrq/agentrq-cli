@@ -61,12 +61,17 @@ pub(super) const COMMANDS: &[Command] = &[
     Command {
         path: &["task", "create"],
         summary: "Create a task",
-        usage: "task create <title> [--body TEXT|@file|-] [--clear-context] [--attach PATH]...",
+        usage: "task create <title> [--body TEXT|@file|-] [--blocker-task ID]... [--clear-context] [--attach PATH]...",
         options: &[
             Opt::value("body", "Task details (@file or - for stdin)").short('b'),
             Opt::value("assignee", "'human' or 'agent' (default agent)"),
             Opt::value("cron", "5-field cron schedule, e.g. '30 * * * *'"),
             Opt::value("event", "Event id to publish when the task completes"),
+            Opt::value(
+                "blocker-task",
+                "A task it waits for: no agent is given it until that one is completed (repeatable)",
+            )
+            .many(),
             Opt::flag(
                 "clear-context",
                 "Send /clear to the agent before it picks this task up",
@@ -88,6 +93,16 @@ pub(super) const COMMANDS: &[Command] = &[
         usage: "task body <taskId> <text|@file|->",
         options: &[],
         run: task_body,
+    },
+    Command {
+        path: &["task", "blockers"],
+        summary: "Change which tasks a not started task waits for",
+        usage: "task blockers <taskId> [--add ID]... [--remove ID]...",
+        options: &[
+            Opt::value("add", "A task it must wait for (repeatable)").many(),
+            Opt::value("remove", "A task it no longer waits for (repeatable)").many(),
+        ],
+        run: task_blockers,
     },
     Command {
         path: &["reply"],
@@ -133,6 +148,7 @@ fn task_create(ctx: &mut Ctx<'_>) -> Result<Outcome> {
         "assignee": ctx.value("assignee"),
         "cronSchedule": ctx.value("cron"),
         "eventId": ctx.value("event"),
+        "blockerTaskIds": given(ctx, "blocker-task"),
         // Only sent when asked for. Absent means "the workspace default", and
         // a literal false would override that with an opinion never expressed.
         "clearContext": ctx.args.flag("clear-context").then_some(true),
@@ -169,6 +185,24 @@ fn task_body(ctx: &mut Ctx<'_>) -> Result<Outcome> {
     legacy.insert("action".to_owned(), json!("updateBody"));
     ctx.client
         .call_action("task", "updateBody", payload, Some(("task", legacy)))
+        .map(Outcome::from)
+}
+
+/// Every value of a repeatable option; `None`, which is not sent, for none.
+fn given(ctx: &Ctx<'_>, flag: &str) -> Option<Vec<String>> {
+    let values = ctx.args.values(flag);
+    (!values.is_empty()).then(|| values.to_vec())
+}
+
+fn task_blockers(ctx: &mut Ctx<'_>) -> Result<Outcome> {
+    let payload = object(json!({
+        "taskId": ctx.required(0, "taskId")?,
+        "addTaskIds": given(ctx, "add"),
+        "removeTaskIds": given(ctx, "remove"),
+    }));
+    // No older server has an action or a tool for it.
+    ctx.client
+        .call_action("task", "updateBlockerTaskIds", payload, None)
         .map(Outcome::from)
 }
 
@@ -393,6 +427,36 @@ mod tests {
         assert_eq!(
             run(&old, &["task", "body", "t1"]).unwrap_err().to_string(),
             "missing required argument <body>"
+        );
+    }
+
+    #[test]
+    fn task_blockers_and_create_send_every_id_given() {
+        let server = fake();
+        let line = |text: &'static str| text.split(' ').collect::<Vec<_>>();
+        run(
+            &server,
+            &line("task blockers t1 --add t2 --add t3 --remove t4"),
+        )
+        .unwrap();
+        run(&server, &line("task blockers t1 --remove t4")).unwrap();
+        run(
+            &server,
+            &line("task create T --blocker-task t2 --blocker-task t3"),
+        )
+        .unwrap();
+        let sent: Vec<_> = server.calls().into_iter().map(|(_, args)| args).collect();
+        assert_eq!(
+            sent,
+            [
+                json!({"action": "updateBlockerTaskIds", "payload": {"taskId": "t1", "addTaskIds": ["t2", "t3"], "removeTaskIds": ["t4"]}}),
+                json!({"action": "updateBlockerTaskIds", "payload": {"taskId": "t1", "removeTaskIds": ["t4"]}}),
+                json!({"action": "create", "payload": {"title": "T", "body": "", "blockerTaskIds": ["t2", "t3"]}}),
+            ]
+        );
+        assert_eq!(
+            run(&server, &["task", "blockers"]).unwrap_err().to_string(),
+            "missing required argument <taskId>"
         );
     }
 
