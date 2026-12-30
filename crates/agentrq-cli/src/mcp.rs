@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::attachments::Limits;
 use crate::error::{Error, Result};
 use crate::http::{Method, Request, Transport};
 
@@ -67,6 +68,7 @@ pub struct Client<'a> {
     initialized: Cell<bool>,
     next_id: Cell<u64>,
     action_tools: RefCell<Option<HashSet<String>>>,
+    limits: Cell<Limits>,
 }
 
 impl<'a> Client<'a> {
@@ -97,6 +99,7 @@ impl<'a> Client<'a> {
             initialized: Cell::new(false),
             next_id: Cell::new(1),
             action_tools: RefCell::new(None),
+            limits: Cell::new(Limits::UNSAID),
         }
     }
 
@@ -285,7 +288,7 @@ impl<'a> Client<'a> {
         let mut attempt = 1;
         loop {
             *self.session.borrow_mut() = None;
-            self.request(
+            let answer = self.request(
                 "initialize",
                 &json!({
                     "protocolVersion": PROTOCOL_VERSION,
@@ -293,6 +296,7 @@ impl<'a> Client<'a> {
                     "clientInfo": {"name": self.name, "version": self.version},
                 }),
             )?;
+            self.limits.set(announced_limits(&answer));
             self.initialized.set(true);
             match self.post(
                 &json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}),
@@ -308,6 +312,20 @@ impl<'a> Client<'a> {
                     return Err(err);
                 }
             }
+        }
+    }
+
+    /// What the server takes of files, as its handshake says, or its answer to
+    /// `server/discover` where there is none.
+    pub fn attachment_limits(&self) -> Result<Limits> {
+        match self.protocol {
+            Protocol::Session => {
+                self.connect()?;
+                Ok(self.limits.get())
+            }
+            Protocol::Stateless => self
+                .request("server/discover", &json!({}))
+                .map(|answer| announced_limits(&answer)),
         }
     }
 
@@ -386,6 +404,21 @@ impl<'a> Client<'a> {
             return Err(Error::server(&message, None));
         }
         Ok(ToolOutcome { text, result })
+    }
+}
+
+/// The limits among the capabilities `answer` announces.
+fn announced_limits(answer: &Value) -> Limits {
+    let said = |name: &str| {
+        answer
+            .pointer("/capabilities/experimental/agentrq~1attachmentLimits")?
+            .get(name)?
+            .as_u64()
+            .and_then(|bytes| usize::try_from(bytes).ok())
+    };
+    Limits {
+        file: said("fileBytes").unwrap_or(Limits::UNSAID.file),
+        request: said("requestBytes").unwrap_or(Limits::UNSAID.request),
     }
 }
 
